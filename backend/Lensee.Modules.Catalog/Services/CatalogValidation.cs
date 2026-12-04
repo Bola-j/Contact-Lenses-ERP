@@ -75,6 +75,18 @@ public static class CatalogValidation
             errors[nameof(input.Size)] = ["Size is required for solution SKUs."];
         }
 
+        if (RequiresLensSkuAttributes(productType))
+        {
+            if (input.PowerValue is null)
+                errors[nameof(input.PowerValue)] = ["Power is required for lens SKUs."];
+            else if (input.PowerValue > 0 && input.PowerSign is not "+" and not "-")
+                errors[nameof(input.PowerSign)] = ["Select a power sign for nonzero power."];
+            if (string.IsNullOrWhiteSpace(input.Size) || !System.Text.RegularExpressions.Regex.Replace(input.Size.Trim(), @"\s*\d+\s*$", "").Any(char.IsLetter))
+                errors[nameof(input.Size)] = ["A package name is required for lens SKUs."];
+            if (!string.IsNullOrWhiteSpace(input.ColorName) && !input.ColorName.Any(char.IsLetterOrDigit))
+                errors[nameof(input.ColorName)] = ["Color must contain a letter or number."];
+        }
+
         if (input.PowerSign is not null && input.PowerSign is not "+" and not "-")
         {
             errors[nameof(input.PowerSign)] = ["Power sign must be + or - when provided."];
@@ -85,7 +97,23 @@ public static class CatalogValidation
             errors[nameof(input.PowerValue)] = ["Power value cannot be negative."];
         }
 
+        if (RequiresLensSkuAttributes(productType) && input.PowerValue is decimal power && decimal.Round(power, 2) != power)
+            errors[nameof(input.PowerValue)] = ["Power may have at most two decimal places."];
+
         return errors;
+    }
+
+    public static void ValidateLensPackage(Dictionary<string, string[]> errors, string productType, string? size, int? piecesPerPack)
+    {
+        if (!IsLensProduct(productType)) return;
+        if (piecesPerPack is not > 0)
+        {
+            errors[nameof(ProductValidationInput.PiecesPerPack)] = ["Product pieces per pack must be greater than zero."];
+            return;
+        }
+        var match = System.Text.RegularExpressions.Regex.Match(size?.Trim() ?? "", @"(\d+)\s*$");
+        if (match.Success && (!int.TryParse(match.Groups[1].Value, out var count) || count != piecesPerPack))
+            errors[nameof(SkuValidationInput.Size)] = ["Package count must match the product pieces per pack."];
     }
 
     public static string NormalizeProductType(string value) =>

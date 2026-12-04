@@ -273,6 +273,7 @@ builder.Services.AddScoped<RefreshTokenSessionService>();
 builder.Services.AddScoped<CategoryTreeService>();
 builder.Services.AddScoped<SkuCodeGenerator>();
 builder.Services.AddScoped<CatalogMutationTransaction>();
+builder.Services.AddScoped<SerializeSkuCodeChangesFilter>();
 builder.Services.AddScoped<FinanceLedgerService>();
 builder.Services.AddScoped<DailyFinanceMetricsService>();
 builder.Services.AddScoped<SupplyFinanceLogService>();

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using Lensee.Modules.Catalog.Data;
 
 namespace Lensee.Modules.Catalog.Services;
@@ -8,7 +9,7 @@ public sealed class SkuCodeGenerator
 {
     public string Generate(Product product, SkuCodeInput input)
     {
-        var brandCode = ToBrandCode(product.Brand.Name);
+        var brandCode = IsSolution(product.ProductType) ? ToCategoryCode(product.Brand.Name) : ToBrandCode(product.Brand.Name);
         var categoryCode = ToCategoryCode(product.Category.Name);
 
         if (IsSolution(product.ProductType))
@@ -18,30 +19,11 @@ public sealed class SkuCodeGenerator
 
         return JoinParts(
             brandCode,
-            categoryCode,
+            string.Equals(input.ColorName?.Trim(), "Plain", StringComparison.OrdinalIgnoreCase)
+                ? "BT"
+                : ToCode(input.ColorName, int.MaxValue),
             FormatPower(input.PowerSign, input.PowerValue),
-            ToCode(input.ColorName, 12),
-            ToOptionalCode(input.Size, 8),
-            ToOpenedExpiryDurationCode(product.OpenedExpiryDuration),
-            ToOpenedExpiryRateCode(product.OpenedExpiryRate));
-    }
-
-    public string Preview(string brandName, string categoryName, string productType, SkuCodeInput input)
-    {
-        var brandCode = ToBrandCode(brandName);
-        var categoryCode = ToCategoryCode(categoryName);
-
-        if (IsSolution(productType))
-        {
-            return JoinParts(brandCode, categoryCode, ToCode(input.Size, 8));
-        }
-
-        return JoinParts(
-            brandCode,
-            categoryCode,
-            FormatPower(input.PowerSign, input.PowerValue),
-            ToCode(input.ColorName, 12),
-            ToOptionalCode(input.Size, 8));
+            ToCode(Regex.Replace(input.Size?.Trim() ?? "", @"\s*\d+\s*$", ""), int.MaxValue) + product.PiecesPerPack);
     }
 
     private static bool IsSolution(string productType) =>
@@ -55,6 +37,7 @@ public sealed class SkuCodeGenerator
 
     private static string ToBrandCode(string? value)
     {
+        if (string.Equals(value?.Trim(), "Orion", StringComparison.OrdinalIgnoreCase)) return "ORION";
         var wordCode = ToWordInitials(value, 3);
         return wordCode.Length >= 2 ? wordCode : ToCode(value, 3);
     }
@@ -116,13 +99,8 @@ public sealed class SkuCodeGenerator
 
     private static string FormatPower(string? powerSign, decimal? powerValue)
     {
-        if (powerValue is null)
-        {
-            return "P0.00";
-        }
-
-        var normalized = decimal.Round(powerValue.Value, 2).ToString("0.00", CultureInfo.InvariantCulture);
-        return $"{(powerSign == "-" ? "M" : "P")}{normalized}";
+        var normalized = decimal.Round(powerValue ?? 0, 2).ToString("0.00", CultureInfo.InvariantCulture);
+        return $"({(powerValue == 0 ? "" : powerSign)}{normalized})";
     }
 
     private static string ToOpenedExpiryDurationCode(string? value)

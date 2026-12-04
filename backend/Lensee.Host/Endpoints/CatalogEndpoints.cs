@@ -21,23 +21,23 @@ public static class CatalogEndpoints
         group.MapGet("/categories", ListCategoriesAsync).RequireAuthorization("catalog.read");
         group.MapGet("/categories/tree", ListCategoryTreeAsync).RequireAuthorization("catalog.read");
         group.MapPost("/categories", CreateCategoryAsync).RequireAuthorization("catalog.write");
-        group.MapPut("/categories/{id:guid}", UpdateCategoryAsync).RequireAuthorization("catalog.write");
+        group.MapPut("/categories/{id:guid}", UpdateCategoryAsync).RequireAuthorization("catalog.write").AddEndpointFilter<SerializeSkuCodeChangesFilter>();
 
         group.MapGet("/brands", ListBrandsAsync).RequireAuthorization("catalog.read");
         group.MapPost("/brands", CreateBrandAsync).RequireAuthorization("catalog.write");
-        group.MapPut("/brands/{id:guid}", UpdateBrandAsync).RequireAuthorization("catalog.write");
+        group.MapPut("/brands/{id:guid}", UpdateBrandAsync).RequireAuthorization("catalog.write").AddEndpointFilter<SerializeSkuCodeChangesFilter>();
 
         group.MapGet("/products", ListProductsAsync).RequireAuthorization("catalog.read");
         group.MapGet("/products/{id:guid}", GetProductAsync).RequireAuthorization("catalog.read");
         group.MapPost("/products", CreateProductAsync).RequireAuthorization("catalog.write");
-        group.MapPut("/products/{id:guid}", UpdateProductAsync).RequireAuthorization("catalog.write");
+        group.MapPut("/products/{id:guid}", UpdateProductAsync).RequireAuthorization("catalog.write").AddEndpointFilter<SerializeSkuCodeChangesFilter>();
         group.MapPatch("/products/{id:guid}/deactivate", DeactivateProductAsync).RequireAuthorization("catalog.write");
         group.MapPatch("/products/{id:guid}/reactivate", ReactivateProductAsync).RequireAuthorization("catalog.write");
 
-        group.MapPost("/products/{productId:guid}/skus", CreateSkuAsync).RequireAuthorization("catalog.write");
+        group.MapPost("/products/{productId:guid}/skus", CreateSkuAsync).RequireAuthorization("catalog.write").AddEndpointFilter<SerializeSkuCodeChangesFilter>();
         group.MapGet("/skus", SearchSkusAsync).RequireAuthorization("catalog.read");
         group.MapGet("/skus/{id:guid}", GetSkuOptionAsync).RequireAuthorization("catalog.read");
-        group.MapPut("/skus/{id:guid}", UpdateSkuAsync).RequireAuthorization("catalog.write");
+        group.MapPut("/skus/{id:guid}", UpdateSkuAsync).RequireAuthorization("catalog.write").AddEndpointFilter<SerializeSkuCodeChangesFilter>();
         group.MapPatch("/skus/{id:guid}/deactivate", DeactivateSkuAsync).RequireAuthorization("catalog.write");
         group.MapPatch("/skus/{id:guid}/reactivate", ReactivateSkuAsync).RequireAuthorization("catalog.write");
 
@@ -147,6 +147,8 @@ public static class CatalogEndpoints
             return TypedResults.ValidationProblem(errors);
         }
 
+        if (category.Name != InputText.NormalizeSingleLine(request.Name) && await dbContext.Skus.AnyAsync(s => s.Product.CategoryId == id && s.Product.ProductType == "Lens", cancellationToken))
+            return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["Name"] = ["Cannot rename a category used by lens SKUs because their codes would change."] });
         category.Name = InputText.NormalizeSingleLine(request.Name);
         category.ParentId = request.ParentId;
         await catalogMutationTransaction.ExecuteAsync(dbContext, async () =>
@@ -220,6 +222,8 @@ public static class CatalogEndpoints
             return TypedResults.NotFound();
         }
 
+        if (brand.Name != InputText.NormalizeSingleLine(request.Name) && await dbContext.Skus.AnyAsync(s => s.Product.BrandId == id && s.Product.ProductType == "Lens", cancellationToken))
+            return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["Name"] = ["Cannot rename a brand used by lens SKUs because their codes would change."] });
         brand.Name = InputText.NormalizeSingleLine(request.Name);
         await catalogMutationTransaction.ExecuteAsync(dbContext, async () =>
         {
@@ -449,6 +453,10 @@ public static class CatalogEndpoints
             return TypedResults.NotFound();
         }
 
+        if ((CatalogValidation.IsLensProduct(product.ProductType) || CatalogValidation.IsLensProduct(request.ProductType)) &&
+            (product.CategoryId != request.CategoryId || product.BrandId != request.BrandId || product.PiecesPerPack != request.PiecesPerPack || !string.Equals(product.ProductType, request.ProductType, StringComparison.OrdinalIgnoreCase)) &&
+            await dbContext.Skus.AnyAsync(s => s.ProductId == id, cancellationToken))
+            return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["Product"] = ["Cannot change brand, category, type, or pieces per pack while this product has SKUs because their codes would change."] });
         product.CategoryId = request.CategoryId;
         product.BrandId = request.BrandId;
         product.Name = InputText.NormalizeSingleLine(request.Name);
@@ -513,13 +521,15 @@ public static class CatalogEndpoints
         }
 
         var errors = CatalogValidation.ValidateSku(ToValidationInput(request), product.ProductType);
+        CatalogValidation.ValidateLensPackage(errors, product.ProductType, request.Size, product.PiecesPerPack);
         if (errors.Count > 0)
         {
             return TypedResults.ValidationProblem(errors);
         }
 
         var skuCode = skuCodeGenerator.Generate(product, ToSkuCodeInput(request));
-        if (await dbContext.Skus.AnyAsync(sku => sku.SkuCode == skuCode, cancellationToken))
+        if (skuCode.Length > 100) return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["SkuCode"] = ["Generated SKU code exceeds 100 characters."] });
+        if (await dbContext.Skus.AnyAsync(sku => sku.SkuCode.ToUpper() == skuCode.ToUpper(), cancellationToken))
         {
             return TypedResults.Conflict();
         }
@@ -539,12 +549,19 @@ public static class CatalogEndpoints
         };
 
         dbContext.Skus.Add(sku);
-        await catalogMutationTransaction.ExecuteAsync(dbContext, async () =>
+        try
         {
-            await dbContext.SaveChangesAsync(cancellationToken);
-            await auditLogWriter.WriteAsync("Sku", sku.Id, "Create", new { sku.SkuCode, sku.ProductId }, cancellationToken: cancellationToken);
-            await eventPublisher.PublishAsync(new SkuCreated(sku.Id, clock.EgyptNow), cancellationToken);
-        }, cancellationToken);
+            await catalogMutationTransaction.ExecuteAsync(dbContext, async () =>
+            {
+                await dbContext.SaveChangesAsync(cancellationToken);
+                await auditLogWriter.WriteAsync("Sku", sku.Id, "Create", new { sku.SkuCode, sku.ProductId }, cancellationToken: cancellationToken);
+                await eventPublisher.PublishAsync(new SkuCreated(sku.Id, clock.EgyptNow), cancellationToken);
+            }, cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: "23505", ConstraintName: "skus_sku_code_key" or "uq_skus_case_insensitive_code" })
+        {
+            return TypedResults.Conflict();
+        }
 
         return TypedResults.Created($"/api/v1/catalog/skus/{sku.Id}", ToResponse(sku));
     }
@@ -572,13 +589,15 @@ public static class CatalogEndpoints
         }
 
         var errors = CatalogValidation.ValidateSku(ToValidationInput(request), sku.Product.ProductType);
+        CatalogValidation.ValidateLensPackage(errors, sku.Product.ProductType, request.Size, sku.Product.PiecesPerPack);
         if (errors.Count > 0)
         {
             return TypedResults.ValidationProblem(errors);
         }
 
         var skuCode = skuCodeGenerator.Generate(sku.Product, ToSkuCodeInput(request));
-        if (await dbContext.Skus.AnyAsync(value => value.Id != id && value.SkuCode == skuCode, cancellationToken))
+        if (skuCode.Length > 100) return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["SkuCode"] = ["Generated SKU code exceeds 100 characters."] });
+        if (await dbContext.Skus.AnyAsync(value => value.Id != id && value.SkuCode.ToUpper() == skuCode.ToUpper(), cancellationToken))
         {
             return TypedResults.Conflict();
         }
@@ -591,12 +610,19 @@ public static class CatalogEndpoints
         sku.Barcode = InputText.NormalizeOptionalSingleLine(request.Barcode);
         sku.IsSellable = request.IsSellable;
 
-        await catalogMutationTransaction.ExecuteAsync(dbContext, async () =>
+        try
         {
-            await dbContext.SaveChangesAsync(cancellationToken);
-            await auditLogWriter.WriteAsync("Sku", sku.Id, "Update", new { sku.SkuCode }, cancellationToken: cancellationToken);
-            await eventPublisher.PublishAsync(new SkuUpdated(sku.Id, clock.EgyptNow), cancellationToken);
-        }, cancellationToken);
+            await catalogMutationTransaction.ExecuteAsync(dbContext, async () =>
+            {
+                await dbContext.SaveChangesAsync(cancellationToken);
+                await auditLogWriter.WriteAsync("Sku", sku.Id, "Update", new { sku.SkuCode }, cancellationToken: cancellationToken);
+                await eventPublisher.PublishAsync(new SkuUpdated(sku.Id, clock.EgyptNow), cancellationToken);
+            }, cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: "23505", ConstraintName: "skus_sku_code_key" or "uq_skus_case_insensitive_code" })
+        {
+            return TypedResults.Conflict();
+        }
 
         return TypedResults.Ok(ToResponse(sku));
     }
