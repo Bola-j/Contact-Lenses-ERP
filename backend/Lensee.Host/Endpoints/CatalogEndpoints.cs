@@ -21,41 +21,27 @@ public static class CatalogEndpoints
         group.MapGet("/categories", ListCategoriesAsync).RequireAuthorization("catalog.read");
         group.MapGet("/categories/tree", ListCategoryTreeAsync).RequireAuthorization("catalog.read");
         group.MapPost("/categories", CreateCategoryAsync).RequireAuthorization("catalog.write");
-        group.MapPut("/categories/{id:guid}", UpdateCategoryAsync).RequireAuthorization("catalog.write").AddEndpointFilter(SerializeSkuCodeChangesAsync);
+        group.MapPut("/categories/{id:guid}", UpdateCategoryAsync).RequireAuthorization("catalog.write").AddEndpointFilter<SerializeSkuCodeChangesFilter>();
 
         group.MapGet("/brands", ListBrandsAsync).RequireAuthorization("catalog.read");
         group.MapPost("/brands", CreateBrandAsync).RequireAuthorization("catalog.write");
-        group.MapPut("/brands/{id:guid}", UpdateBrandAsync).RequireAuthorization("catalog.write").AddEndpointFilter(SerializeSkuCodeChangesAsync);
+        group.MapPut("/brands/{id:guid}", UpdateBrandAsync).RequireAuthorization("catalog.write").AddEndpointFilter<SerializeSkuCodeChangesFilter>();
 
         group.MapGet("/products", ListProductsAsync).RequireAuthorization("catalog.read");
         group.MapGet("/products/{id:guid}", GetProductAsync).RequireAuthorization("catalog.read");
         group.MapPost("/products", CreateProductAsync).RequireAuthorization("catalog.write");
-        group.MapPut("/products/{id:guid}", UpdateProductAsync).RequireAuthorization("catalog.write").AddEndpointFilter(SerializeSkuCodeChangesAsync);
+        group.MapPut("/products/{id:guid}", UpdateProductAsync).RequireAuthorization("catalog.write").AddEndpointFilter<SerializeSkuCodeChangesFilter>();
         group.MapPatch("/products/{id:guid}/deactivate", DeactivateProductAsync).RequireAuthorization("catalog.write");
         group.MapPatch("/products/{id:guid}/reactivate", ReactivateProductAsync).RequireAuthorization("catalog.write");
 
-        group.MapPost("/products/{productId:guid}/skus", CreateSkuAsync).RequireAuthorization("catalog.write").AddEndpointFilter(SerializeSkuCodeChangesAsync);
+        group.MapPost("/products/{productId:guid}/skus", CreateSkuAsync).RequireAuthorization("catalog.write").AddEndpointFilter<SerializeSkuCodeChangesFilter>();
         group.MapGet("/skus", SearchSkusAsync).RequireAuthorization("catalog.read");
         group.MapGet("/skus/{id:guid}", GetSkuOptionAsync).RequireAuthorization("catalog.read");
-        group.MapPut("/skus/{id:guid}", UpdateSkuAsync).RequireAuthorization("catalog.write").AddEndpointFilter(SerializeSkuCodeChangesAsync);
+        group.MapPut("/skus/{id:guid}", UpdateSkuAsync).RequireAuthorization("catalog.write").AddEndpointFilter<SerializeSkuCodeChangesFilter>();
         group.MapPatch("/skus/{id:guid}/deactivate", DeactivateSkuAsync).RequireAuthorization("catalog.write");
         group.MapPatch("/skus/{id:guid}/reactivate", ReactivateSkuAsync).RequireAuthorization("catalog.write");
 
         return group;
-    }
-
-    // Keep the parent prechecks and SKU generation in the same transaction and
-    // serialize them across application instances, including inactive SKUs.
-    private static async ValueTask<object?> SerializeSkuCodeChangesAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
-    {
-        var db = context.HttpContext.RequestServices.GetRequiredService<CatalogDbContext>();
-        if (!db.Database.IsNpgsql()) return await next(context);
-        var cancellationToken = context.HttpContext.RequestAborted;
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(734905213)", cancellationToken);
-        var result = await next(context);
-        await transaction.CommitAsync(cancellationToken);
-        return result;
     }
 
     private static async Task<Ok<IReadOnlyList<CategoryTreeResponse>>> ListCategoryTreeAsync(
@@ -565,12 +551,12 @@ public static class CatalogEndpoints
         dbContext.Skus.Add(sku);
         try
         {
-        await catalogMutationTransaction.ExecuteAsync(dbContext, async () =>
-        {
-            await dbContext.SaveChangesAsync(cancellationToken);
-            await auditLogWriter.WriteAsync("Sku", sku.Id, "Create", new { sku.SkuCode, sku.ProductId }, cancellationToken: cancellationToken);
-            await eventPublisher.PublishAsync(new SkuCreated(sku.Id, clock.EgyptNow), cancellationToken);
-        }, cancellationToken);
+            await catalogMutationTransaction.ExecuteAsync(dbContext, async () =>
+            {
+                await dbContext.SaveChangesAsync(cancellationToken);
+                await auditLogWriter.WriteAsync("Sku", sku.Id, "Create", new { sku.SkuCode, sku.ProductId }, cancellationToken: cancellationToken);
+                await eventPublisher.PublishAsync(new SkuCreated(sku.Id, clock.EgyptNow), cancellationToken);
+            }, cancellationToken);
         }
         catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: "23505", ConstraintName: "skus_sku_code_key" or "uq_skus_case_insensitive_code" })
         {
@@ -626,12 +612,12 @@ public static class CatalogEndpoints
 
         try
         {
-        await catalogMutationTransaction.ExecuteAsync(dbContext, async () =>
-        {
-            await dbContext.SaveChangesAsync(cancellationToken);
-            await auditLogWriter.WriteAsync("Sku", sku.Id, "Update", new { sku.SkuCode }, cancellationToken: cancellationToken);
-            await eventPublisher.PublishAsync(new SkuUpdated(sku.Id, clock.EgyptNow), cancellationToken);
-        }, cancellationToken);
+            await catalogMutationTransaction.ExecuteAsync(dbContext, async () =>
+            {
+                await dbContext.SaveChangesAsync(cancellationToken);
+                await auditLogWriter.WriteAsync("Sku", sku.Id, "Update", new { sku.SkuCode }, cancellationToken: cancellationToken);
+                await eventPublisher.PublishAsync(new SkuUpdated(sku.Id, clock.EgyptNow), cancellationToken);
+            }, cancellationToken);
         }
         catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: "23505", ConstraintName: "skus_sku_code_key" or "uq_skus_case_insensitive_code" })
         {
