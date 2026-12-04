@@ -433,8 +433,8 @@ $created = 0
 $existing = 0
 $deactivated = 0
 $deactivated += Disable-SupersededLensProducts -KeepProductIds @($plainBoxValidityProducts[0].id, $plainVialValidityProducts[0].id, $coloredValidityProducts[0].id) -Headers $headers
-$deactivated += Disable-StaleSkus -Product $plainBoxValidityProducts[0] -Headers $headers -ShouldKeep { param($sku) $sku.skuCode.StartsWith("CV-BT-") -and $sku.colorName -eq "Blue Tint" -and $sku.size -eq "Box 3" }
-$deactivated += Disable-StaleSkus -Product $plainVialValidityProducts[0] -Headers $headers -ShouldKeep { param($sku) $sku.skuCode.StartsWith("CV-BT-") -and $sku.colorName -eq "Blue Tint" -and $sku.size -eq "Vial 1" }
+$deactivated += Disable-StaleSkus -Product $plainBoxValidityProducts[0] -Headers $headers -ShouldKeep { param($sku) $sku.skuCode.StartsWith("CV-ML-") -and $sku.colorName -eq "Plain" -and $sku.size -eq "Box 3" }
+$deactivated += Disable-StaleSkus -Product $plainVialValidityProducts[0] -Headers $headers -ShouldKeep { param($sku) $sku.skuCode.StartsWith("CV-ML-") -and $sku.colorName -eq "Plain" -and $sku.size -eq "Vial 1" }
 $deactivated += Disable-StaleSkus -Product $coloredValidityProducts[0] -Headers $headers -ShouldKeep { param($sku) $sku.skuCode.StartsWith("CV-CL-") -and $colors -contains $sku.colorName -and $sku.size -eq "Pack 2" }
 
 Write-Host "Creating transparent lens validity SKUs..."
@@ -448,7 +448,7 @@ foreach ($power in $plainPowers) {
             -Product $spec.product `
             -PowerSign $power.sign `
             -PowerValue $power.value `
-            -ColorName "Blue Tint" `
+            -ColorName "Plain" `
             -Size $spec.size `
             -Headers $headers
         if ($result -eq "created") { $created++ } else { $existing++ }
