@@ -19,8 +19,7 @@ public sealed class SkuCodeGenerator
 
         return JoinParts(
             brandCode,
-            string.Equals(input.ColorName?.Trim(), "Plain", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(input.ColorName?.Trim(), "Blue Tint", StringComparison.OrdinalIgnoreCase)
+            string.Equals(input.ColorName?.Trim(), "Plain", StringComparison.OrdinalIgnoreCase)
                 ? "BT"
                 : ToCode(input.ColorName, int.MaxValue),
             FormatPower(input.PowerSign, input.PowerValue),
