@@ -5191,9 +5191,10 @@ async function renderOperations() {
             </div>
           </aside>
           <section class="band operation-line-panel">
-            <div class="section-head tight-head"><div><h2>${escapeHtml(foundationT("app.inline.operationLines"))}</h2><p>${escapeHtml(foundationT("app.inline.searchStockFirstOrChooseProductAttributesToResolve"))}</p></div><button id="op-add-line" class="button secondary" type="button">${escapeHtml(foundationT("supply.addLine"))}</button></div>
+            <div class="section-head tight-head"><div><h2>${escapeHtml(foundationT("app.inline.operationLines"))}</h2><p>${escapeHtml(foundationT("app.inline.searchStockFirstOrChooseProductAttributesToResolve"))}</p></div></div>
             <div id="op-lines" class="line-editor"></div>
             <div id="operation-line-pagination" class="pagination"></div>
+            <div class="operation-add-line-actions"><button id="op-add-line" class="button secondary" type="button">${escapeHtml(foundationT("supply.addLine"))}</button></div>
           </section>
         </form>` : `<p class="muted-text">${escapeHtml(foundationT("app.inline.thisRoleCanInspectOperationsButCannotCreateOr"))}</p>`}
     </section>

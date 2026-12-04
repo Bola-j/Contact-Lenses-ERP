@@ -588,6 +588,12 @@ h3 {
   min-width: 0;
 }
 
+.operation-add-line-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
 .line-editor {
   display: grid;
   gap: 10px;
