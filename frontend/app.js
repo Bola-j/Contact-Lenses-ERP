@@ -5,8 +5,8 @@ import {
   findVisibleUuidLeaks,
   sanitizeVisibleText
 } from "./localization.js?v=20261002-sale-line-kinds";
-import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20261204-inventory-label-package-lines";
-import enMessages from "./i18n/en.js?v=20261204-inventory-label-package-lines";
+import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20261204-production-label-cache-bust";
+import enMessages from "./i18n/en.js?v=20261204-production-label-cache-bust";
 import { formatDateOnly as renderDateOnly, formatDateTime as renderDateTime, isValidDateOnly, isValidDateTime, parseDateOnly } from "./date-format.js?v=20261014-date-format";
 
 // Keep API calls same-origin. Deployment-specific routing belongs to the reverse proxy.
