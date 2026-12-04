@@ -1,4 +1,7 @@
 <Solution>
+    <Folder Name="/backend/">
+        <Project Path="backend/Lensee.SkuMigration/Lensee.SkuMigration.csproj" />
+    </Folder>
     <Project Path="backend/Lensee.Host/Lensee.Host.csproj" />
     <Project Path="backend/Lensee.Modules.Catalog/Lensee.Modules.Catalog.csproj" />
     <Project Path="backend/Lensee.Modules.CRM/Lensee.Modules.CRM.csproj" />

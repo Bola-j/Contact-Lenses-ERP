@@ -1464,6 +1464,68 @@ html[dir="rtl"] .supply-line-row .op-line-search-results {
   background: #fff;
 }
 
+.sku-color-pager {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 12px;
+  margin-block: 12px;
+}
+
+.sku-color-picker-label {
+  color: var(--muted);
+  font-weight: 850;
+}
+
+.sku-color-picker {
+  width: min(100%, 260px);
+  min-width: 160px;
+}
+
+.sku-color-page-status,
+.sku-color-page-count,
+.sku-color-sort-order {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 750;
+}
+
+.sku-color-page-count {
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--line-strong);
+}
+
+.sku-color-pager button:focus-visible,
+.sku-color-picker:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.sku-color-pager button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.sku-color-page-status[aria-live] {
+  min-width: 7ch;
+}
+
+.sku-color-pager {
+  border-inline-start: 3px solid var(--accent);
+  padding-inline-start: 12px;
+}
+
+.sku-color-pager .sku-color-page-status {
+  color: var(--accent);
+}
+
+.sku-color-pager .sku-color-sort-order {
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  background: var(--panel-soft);
+}
+
 table {
   width: 100%;
   min-width: 680px;

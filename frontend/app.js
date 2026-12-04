@@ -5,8 +5,8 @@ import {
   findVisibleUuidLeaks,
   sanitizeVisibleText
 } from "./localization.js?v=20261002-sale-line-kinds";
-import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20261019-shopify-ops-refresh-4";
-import enMessages from "./i18n/en.js?v=20261019-shopify-ops-refresh-4";
+import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20261203-lens-sku-format";
+import enMessages from "./i18n/en.js?v=20261203-lens-sku-format";
 import { formatDateOnly as renderDateOnly, formatDateTime as renderDateTime, isValidDateOnly, isValidDateTime, parseDateOnly } from "./date-format.js?v=20261014-date-format";
 
 // Keep API calls same-origin. Deployment-specific routing belongs to the reverse proxy.
@@ -92,6 +92,7 @@ let catalogCategories = [];
 let categoryTree = [];
 let catalogBrands = [];
 let selectedProductId = null;
+const selectedSkuColorByProduct = new Map();
 let inventoryLocations = [];
 let inventorySkuOptions = [];
 let selectedInventoryLocationId = "";
@@ -3349,6 +3350,7 @@ async function loadCatalogDetail(productId) {
       </div>
       <p class="muted-text">${escapeHtml(foundationT("app.catalogBatchExpiryHelp"))}</p>
       ${renderSkuSection(product, canWrite)}`;
+    wireSkuColorPagination(product, canWrite);
     if (canWrite) {
       wireProductAdminActions(product);
     }
@@ -3366,6 +3368,14 @@ function formatOpeningValidity(product) {
 }
 
 function renderSkuSection(product, canWrite) {
+  const skuGroups = groupSkusByColor(product.skus);
+  const columnCount = canWrite ? 7 : 6;
+  const renderSkuRow = (sku) => `
+        <tr><td>${escapeHtml(sku.skuCode)}</td><td>${escapeHtml(formatPower(sku))}</td><td>${escapeHtml(sku.colorName || "-")}</td><td>${escapeHtml(sku.size || "-")}</td><td>${escapeHtml(sku.barcode || "-")}</td>
+        <td><span class="status-pill ${sku.isActive ? "status-ok" : "status-muted"}">${escapeHtml(uiText(sku.isActive ? "Active" : "Inactive"))}</span></td>
+        ${canWrite ? `<td><button class="button secondary table-action" type="button" data-edit-sku="${escapeHtml(sku.id)}">${escapeHtml(foundationT("app.catalogEdit"))}</button><button class="button secondary table-action" type="button" data-toggle-sku="${escapeHtml(sku.id)}">${escapeHtml(uiText(sku.isActive ? "Deactivate" : "Reactivate"))}</button></td>` : ""}</tr>`;
+  const renderSkuTable = (skus) => `
+    <div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("app.inline.power"))}</th><th>${escapeHtml(foundationT("app.inline.color"))}</th><th>${escapeHtml(foundationT("app.inline.size"))}</th><th>${escapeHtml(foundationT("app.inline.barcode"))}</th><th>${escapeHtml(foundationT("payments.status"))}</th>${canWrite ? `<th>${escapeHtml(foundationT("payments.actions"))}</th>` : ""}</tr></thead><tbody>${skus.map(renderSkuRow).join("")}</tbody></table></div>`;
   return `
     <h3>${escapeHtml(foundationT("app.inline.sKUs"))}</h3>
     ${canWrite ? `
@@ -3376,18 +3386,108 @@ function renderSkuSection(product, canWrite) {
           <div class="field"><label for="sku-power-sign">${escapeHtml(foundationT("app.inline.powerSign"))}</label><select id="sku-power-sign" class="select"><option value="">${escapeHtml(foundationT("app.inline.none"))}</option><option value="+">+</option><option value="-">-</option></select></div>
           <div class="field"><label for="sku-power-value">${escapeHtml(foundationT("app.inline.powerValue"))}</label><input id="sku-power-value" class="input" type="number" step="0.25" min="0"></div>
           <div class="field"><label for="sku-color">${escapeHtml(foundationT("app.inline.color"))}</label><input id="sku-color" class="input"></div>
-          <div class="field"><label for="sku-size">${escapeHtml(foundationT("app.inline.size"))}</label><input id="sku-size" class="input"></div>
+          <div class="field"><label for="sku-size">${escapeHtml(foundationT(product.productType === "Solution" ? "app.inline.size" : "app.inline.package"))}</label><input id="sku-size" class="input"${product.productType === "Solution" ? "" : ` placeholder="${escapeHtml(foundationT("app.inline.packageExample"))}"`}></div>
           <div class="field"><label for="sku-barcode">${escapeHtml(foundationT("app.inline.barcode"))}</label><input id="sku-barcode" class="input"></div>
           <label class="field checkbox-field"><span>${escapeHtml(foundationT("app.inline.skuSellable"))}</span><input id="sku-sellable" type="checkbox" checked></label>
         </div>
         <div class="form-actions"><button class="button" type="submit">${escapeHtml(foundationT("app.inline.saveSKU"))}</button><button class="button secondary" id="sku-reset" type="button">${escapeHtml(foundationT("app.inline.clear"))}</button></div>
       </form>` : ""}
-    <div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("app.inline.power"))}</th><th>${escapeHtml(foundationT("app.inline.color"))}</th><th>${escapeHtml(foundationT("app.inline.size"))}</th><th>${escapeHtml(foundationT("app.inline.barcode"))}</th><th>${escapeHtml(foundationT("payments.status"))}</th>${canWrite ? `<th>${escapeHtml(foundationT("payments.actions"))}</th>` : ""}</tr></thead><tbody>
-      ${product.skus.length === 0 ? `<tr><td colspan="${canWrite ? 7 : 6}">${escapeHtml(foundationT("app.inline.noSKUs"))}</td></tr>` : product.skus.map((sku) => `
-        <tr><td>${escapeHtml(sku.skuCode)}</td><td>${escapeHtml(formatPower(sku))}</td><td>${escapeHtml(sku.colorName || "-")}</td><td>${escapeHtml(sku.size || "-")}</td><td>${escapeHtml(sku.barcode || "-")}</td>
-        <td><span class="status-pill ${sku.isActive ? "status-ok" : "status-muted"}">${escapeHtml(uiText(sku.isActive ? "Active" : "Inactive"))}</span></td>
-        ${canWrite ? `<td><button class="button secondary table-action" type="button" data-edit-sku="${escapeHtml(sku.id)}">${escapeHtml(foundationT("app.catalogEdit"))}</button><button class="button secondary table-action" type="button" data-toggle-sku="${escapeHtml(sku.id)}">${escapeHtml(uiText(sku.isActive ? "Deactivate" : "Reactivate"))}</button></td>` : ""}</tr>`).join("")}
-    </tbody></table></div>`;
+    ${product.skus.length === 0
+      ? `<div class="table-wrap"><table><tbody><tr><td colspan="${columnCount}">${escapeHtml(foundationT("app.inline.noSKUs"))}</td></tr></tbody></table></div>`
+      : `<div id="sku-color-browser">${renderSkuColorBrowser(product, canWrite, skuGroups, renderSkuTable)}</div>`}`;
+}
+
+function groupSkusByColor(skus) {
+  const groups = new Map();
+  for (const sku of skus) {
+    const colorName = String(sku.colorName || "").trim() || foundationT("app.inline.noColorSpecified");
+    const key = colorName.toLocaleLowerCase();
+    if (!groups.has(key)) groups.set(key, { key, colorName, skus: [] });
+    groups.get(key).skus.push(sku);
+  }
+  for (const group of groups.values()) {
+    group.skus.sort((left, right) => {
+      const leftPower = getSignedSkuPower(left);
+      const rightPower = getSignedSkuPower(right);
+      if (leftPower === null && rightPower !== null) return 1;
+      if (leftPower !== null && rightPower === null) return -1;
+      if (leftPower !== null && rightPower !== null && leftPower !== rightPower) return leftPower - rightPower;
+      return String(left.skuCode || "").localeCompare(String(right.skuCode || ""), getFoundationLanguage(), { sensitivity: "base" });
+    });
+  }
+  return [...groups.values()].sort((left, right) => left.colorName.localeCompare(right.colorName, getFoundationLanguage(), { sensitivity: "base" }));
+}
+
+function getSignedSkuPower(sku) {
+  if (sku.powerValue === null || sku.powerValue === undefined || sku.powerValue === "") return null;
+  const value = Math.abs(Number(sku.powerValue));
+  if (!Number.isFinite(value)) return null;
+  return value === 0 ? 0 : sku.powerSign === "-" ? -value : value;
+}
+
+function renderSkuColorBrowser(product, canWrite, groups = groupSkusByColor(product.skus), renderSkuTable = (skus) => "") {
+  if (groups.length === 0) return "";
+  const savedColor = selectedSkuColorByProduct.get(product.id);
+  const selectedIndex = Math.max(0, groups.findIndex((group) => group.key === savedColor));
+  const selectedGroup = groups[selectedIndex];
+  return `
+    <div class="sku-color-pager">
+      <label class="sku-color-picker-label" for="sku-color-select">${escapeHtml(foundationT("app.inline.color"))}</label>
+      <select class="select sku-color-picker" id="sku-color-select" aria-label="${escapeHtml(foundationT("app.inline.color"))}">
+        ${groups.map((group) => `<option value="${escapeHtml(group.key)}" ${group.key === selectedGroup.key ? "selected" : ""}>${escapeHtml(group.colorName)} (${escapeHtml(group.skus.length.toLocaleString())})</option>`).join("")}
+      </select>
+      <span class="sku-color-sort-order">${escapeHtml(foundationT("app.inline.powerAscending"))}</span>
+      <button class="button secondary table-action" type="button" data-sku-color-step="-1" ${selectedIndex === 0 ? "disabled" : ""}>${escapeHtml(foundationT("pagination.previous"))}</button>
+      <span class="sku-color-page-status" aria-live="polite">${escapeHtml(foundationT("pagination.pageOf", { page: selectedIndex + 1, pages: groups.length }))}</span>
+      <button class="button secondary table-action" type="button" data-sku-color-step="1" ${selectedIndex === groups.length - 1 ? "disabled" : ""}>${escapeHtml(foundationT("pagination.next"))}</button>
+      <span class="sku-color-page-count">${escapeHtml(selectedGroup.skus.length.toLocaleString())} ${escapeHtml(foundationT("app.inline.skuCount"))}</span>
+    </div>
+    ${renderSkuTable(selectedGroup.skus)}`;
+}
+
+function wireSkuColorPagination(product, canWrite) {
+  const browser = document.getElementById("sku-color-browser");
+  if (!browser) return;
+  const groups = groupSkusByColor(product.skus);
+  const renderSkuTable = (skus) => {
+    const rows = skus.map((sku) => `
+      <tr><td>${escapeHtml(sku.skuCode)}</td><td>${escapeHtml(formatPower(sku))}</td><td>${escapeHtml(sku.colorName || "-")}</td><td>${escapeHtml(sku.size || "-")}</td><td>${escapeHtml(sku.barcode || "-")}</td>
+      <td><span class="status-pill ${sku.isActive ? "status-ok" : "status-muted"}">${escapeHtml(uiText(sku.isActive ? "Active" : "Inactive"))}</span></td>
+      ${canWrite ? `<td><button class="button secondary table-action" type="button" data-edit-sku="${escapeHtml(sku.id)}">${escapeHtml(foundationT("app.catalogEdit"))}</button><button class="button secondary table-action" type="button" data-toggle-sku="${escapeHtml(sku.id)}">${escapeHtml(uiText(sku.isActive ? "Deactivate" : "Reactivate"))}</button></td>` : ""}</tr>`).join("");
+    return `<div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("app.inline.power"))}</th><th>${escapeHtml(foundationT("app.inline.color"))}</th><th>${escapeHtml(foundationT("app.inline.size"))}</th><th>${escapeHtml(foundationT("app.inline.barcode"))}</th><th>${escapeHtml(foundationT("payments.status"))}</th>${canWrite ? `<th>${escapeHtml(foundationT("payments.actions"))}</th>` : ""}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  };
+  const update = (colorKey) => {
+    selectedSkuColorByProduct.set(product.id, colorKey);
+    browser.innerHTML = renderSkuColorBrowser(product, canWrite, groups, renderSkuTable);
+    const select = browser.querySelector("#sku-color-select");
+    select?.focus();
+    select?.addEventListener("change", () => update(select.value));
+    browser.querySelectorAll("[data-sku-color-step]").forEach((button) => button.addEventListener("click", () => {
+      const current = groups.findIndex((group) => group.key === selectedSkuColorByProduct.get(product.id));
+      const next = groups[Math.max(0, Math.min(groups.length - 1, current + Number(button.dataset.skuColorStep)))];
+      if (next) update(next.key);
+    }));
+    if (canWrite) wireSkuRowActions(product);
+  };
+  browser.querySelector("#sku-color-select")?.addEventListener("change", (event) => update(event.currentTarget.value));
+  browser.querySelectorAll("[data-sku-color-step]").forEach((button) => button.addEventListener("click", () => {
+    const current = groups.findIndex((group) => group.key === selectedSkuColorByProduct.get(product.id));
+    const next = groups[Math.max(0, Math.min(groups.length - 1, current + Number(button.dataset.skuColorStep)))];
+    if (next) update(next.key);
+  }));
+}
+
+function wireSkuRowActions(product) {
+  document.querySelectorAll("[data-edit-sku]").forEach((button) => button.addEventListener("click", () => {
+    const sku = product.skus.find((value) => value.id === button.dataset.editSku);
+    if (sku) fillSkuForm(sku);
+  }));
+  document.querySelectorAll("[data-toggle-sku]").forEach((button) => button.addEventListener("click", async () => {
+    const sku = product.skus.find((value) => value.id === button.dataset.toggleSku);
+    if (sku && await saveCatalogEntity(`/api/v1/catalog/skus/${sku.id}/${sku.isActive ? "deactivate" : "reactivate"}`, "PATCH", null, "SKU status updated.")) {
+      await loadCatalogDetail(product.id);
+    }
+  }));
 }
 
 function wireProductAdminActions(product) {
@@ -3405,7 +3505,7 @@ function wireProductAdminActions(product) {
   updateSkuPreview(product);
   document.getElementById("sku-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const validation = validateSkuForm(product.productType);
+    const validation = validateSkuForm(product);
     if (validation) {
       showFormError("sku-error", validation);
       return;
@@ -3417,18 +3517,6 @@ function wireProductAdminActions(product) {
       await loadCatalogDetail(product.id);
     }
   });
-  document.querySelectorAll("[data-edit-sku]").forEach((button) => button.addEventListener("click", () => {
-    const sku = product.skus.find((value) => value.id === button.dataset.editSku);
-    if (sku) {
-      fillSkuForm(sku);
-    }
-  }));
-  document.querySelectorAll("[data-toggle-sku]").forEach((button) => button.addEventListener("click", async () => {
-    const sku = product.skus.find((value) => value.id === button.dataset.toggleSku);
-    if (sku && await saveCatalogEntity(`/api/v1/catalog/skus/${sku.id}/${sku.isActive ? "deactivate" : "reactivate"}`, "PATCH", null, "SKU status updated.")) {
-      await loadCatalogDetail(product.id);
-    }
-  }));
 }
 
 async function saveCategory(event) {
@@ -3513,11 +3601,32 @@ function validateProductForm() {
   return validateJson(buildClinicalParamsFromForm(), "Clinical params");
 }
 
-function validateSkuForm(productType) {
+function validateSkuForm(product) {
+  const productType = product.productType;
   const color = document.getElementById("sku-color").value.trim();
   const size = document.getElementById("sku-size").value.trim();
   if (productType !== "Solution" && !color) {
     return "Color is required for lens SKUs.";
+  }
+  if (productType !== "Solution") {
+    const power = document.getElementById("sku-power-value").value;
+    const sign = document.getElementById("sku-power-sign").value;
+    if (power === "" || Number(power) < 0 || !Number.isFinite(Number(power))) {
+      return "Enter a non-negative lens power, including 0 for plano lenses.";
+    }
+    if (Number(power) > 0 && !sign) {
+      return "Select + or - for a nonzero lens power.";
+    }
+    if (!size || !/\p{L}/u.test(size.replace(/\s*\d+\s*$/, ""))) {
+      return "Enter a package name such as Box or Vial.";
+    }
+    const statedPieces = size.match(/(\d+)\s*$/);
+    if (statedPieces && Number(statedPieces[1]) !== Number(product.piecesPerPack)) {
+      return `The package quantity must match this product's ${product.piecesPerPack} pieces per pack.`;
+    }
+    if (generateSkuPreview(product, readSkuForm()).length > 100) {
+      return "The generated SKU exceeds 100 characters. Shorten the color or package name.";
+    }
   }
   if (productType === "Solution" && !size) {
     return "Size is required for solution SKUs.";
@@ -3704,27 +3813,37 @@ function updateSkuPreview(product) {
     return;
   }
 
-  preview.textContent = generateSkuPreview(product, readSkuForm());
+  const sku = readSkuForm();
+  if (product.productType !== "Solution" && (!sku.colorName?.trim() || sku.powerValue === null || !sku.size?.trim())) {
+    preview.textContent = foundationT("app.inline.completeSkuFields");
+    return;
+  }
+  preview.textContent = generateSkuPreview(product, sku);
 }
 
 function generateSkuPreview(product, sku) {
-  const brand = toBrandCode(product.brandName);
+  const brand = product.productType === "Solution" ? toCategoryCode(product.brandName) : toBrandCode(product.brandName);
   const category = toCategoryCode(product.categoryName);
   if (product.productType === "Solution") {
     return joinSkuParts(brand, category, toCode(sku.size, 8));
   }
 
+  const packageName = String(sku.size || "").replace(/\s*\d+\s*$/, "");
+  const colorCode = String(sku.colorName || "").trim().toLowerCase() === "plain"
+    ? "BT"
+    : toCode(sku.colorName, 100);
   return joinSkuParts(
     brand,
-    category,
+    colorCode,
     formatSkuPower(sku.powerSign, sku.powerValue),
-    toCode(sku.colorName, 12),
-    toOptionalCode(sku.size, 8),
-    toOpenedExpiryDurationCode(product.openedExpiryDuration),
-    toOptionalCode(product.openedExpiryRate, 12));
+    `${toCode(packageName, 100)}${product.piecesPerPack || ""}`);
 }
 
 function toBrandCode(value) {
+  const normalized = String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
+  if (normalized === "clear vision") return "CV";
+  if (normalized === "pretty eyes") return "PE";
+  if (normalized === "orion") return "ORION";
   const parts = String(value || "")
     .split(/[ \/_-]+/)
     .filter((part) => part && !["and", "of"].includes(part.toLowerCase()));
@@ -3749,8 +3868,9 @@ function toCategoryCode(value) {
 function toCode(value, maxLength) {
   const code = String(value || "NA")
     .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]/gi, "")
+    .replace(/\p{Mn}/gu, "")
+    .replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "")
+    .replace(/[^\p{L}\p{Nd}]/gu, "")
     .toUpperCase();
 
   return (code || "NA").slice(0, maxLength);
@@ -3773,11 +3893,10 @@ function toOpenedExpiryDurationCode(value) {
 }
 
 function formatSkuPower(sign, value) {
-  if (value === null || value === undefined || value === "") {
-    return "P0";
-  }
-
-  return `${sign === "-" ? "M" : "P"}${String(Number(value).toFixed(2)).replace(/\.?0+$/, "").replace(".", "")}`;
+  if (value === null || value === undefined || value === "") return "";
+  const power = Number(value);
+  if (!Number.isFinite(power)) return "";
+  return `(${power === 0 ? "" : sign === "-" ? "-" : "+"}${power.toFixed(2)})`;
 }
 
 function joinSkuParts(...parts) {

@@ -140,9 +140,7 @@ where sku.product_id = product.id
   );
 
 with
--- Color availability follows the supplied Clear Vision stock sheet.
--- Main-grid colors receive the existing colored power range (including plano).
--- Bottom-row colors are plano-only; the supplied colored-lens list is seeded as provided.
+-- Every colored-lens color receives the complete colored power range, including plano.
 colors(color_name, color_code, power_mode) as (
   values
     ('Sunset', 'SUNSET', 'Powered'),
@@ -204,16 +202,12 @@ sku_rows as (
     pg_temp.seed_uuid('sku:' || product.name || ':' || power.power_sign || ':' || power.power_value || ':Plain:' || product.size) as id,
     product.id as product_id,
     concat(
-      'CV-', product.category_code, '-',
-      case when power.power_sign = '-' then 'M' else 'P' end,
-      to_char(power.power_value, 'FM999990.00'),
-      '-PLAIN-', replace(upper(product.size), ' ', ''),
-      '-', product.duration_code,
-      '-', product.rate_code
+      'CV-BT-(', case when power.power_value = 0 then '' when power.power_sign = '-' then '-' else '+' end,
+      to_char(power.power_value, 'FM999990.00'), ')-', regexp_replace(upper(product.size), '[^A-Z0-9]', '', 'g')
     ) as sku_code,
     power.power_sign,
     power.power_value,
-    'Plain' as color_name,
+    'Blue Tint' as color_name,
     product.size,
     product.sort_order
   from (
@@ -244,13 +238,8 @@ sku_rows as (
     pg_temp.seed_uuid('sku:' || product.name || ':' || power.power_sign || ':' || power.power_value || ':' || color.color_name || ':Pack 2') as id,
     product.id as product_id,
     concat(
-      'CV-CL-',
-      case when power.power_sign = '-' then 'M' else 'P' end,
-      to_char(power.power_value, 'FM999990.00'),
-      '-', color.color_code,
-      '-PACK2',
-      '-', product.duration_code,
-      '-', product.rate_code
+      'CV-', color.color_code, '-(', case when power.power_value = 0 then '' when power.power_sign = '-' then '-' else '+' end,
+      to_char(power.power_value, 'FM999990.00'), ')-PACK2'
     ) as sku_code,
     power.power_sign,
     power.power_value,
@@ -274,9 +263,7 @@ sku_rows as (
     where name like 'Clear Vision Colored Lenses BOX2 %'
   ) product
   cross join colors color
-  join colored_powers power
-    on color.power_mode = 'Powered'
-    or (color.power_mode = 'PlanoOnly' and power.power_value = 0.00)
+  cross join colored_powers power
 ),
 deduped_sku_rows as (
   select *
