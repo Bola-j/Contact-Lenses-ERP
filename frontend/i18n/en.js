@@ -1062,6 +1062,7 @@ export default Object.freeze({
   ,"app.inline.derivedAfterSave": "Derived after save"
   ,"app.inline.completeSkuFields": "Enter color, power, and package"
   ,"app.inline.packageExample": "Box or Vial"
+  ,"app.inline.packageSuggestions": "Package shape or size suggestions"
   ,"app.inline.powerSign": "Power sign"
   ,"app.inline.powerValue": "Power value"
   ,"app.inline.color": "Color"

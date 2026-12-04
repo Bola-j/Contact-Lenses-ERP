@@ -1843,7 +1843,7 @@ tr:last-child td {
 /* Secondary cell text (product names under SKU codes, notes under amounts)
    renders on its own line so adjacent values never run together. */
 .muted-cell {
-  display:inline-block;
+  display: block;
   margin-top: 3px;
   color: var(--muted);
   font-size: 13px;
