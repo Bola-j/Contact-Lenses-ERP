@@ -5,8 +5,8 @@ import {
   findVisibleUuidLeaks,
   sanitizeVisibleText
 } from "./localization.js?v=20261002-sale-line-kinds";
-import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20261203-lens-sku-format";
-import enMessages from "./i18n/en.js?v=20261203-lens-sku-format";
+import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20261204-inventory-label-package-lines";
+import enMessages from "./i18n/en.js?v=20261204-inventory-label-package-lines";
 import { formatDateOnly as renderDateOnly, formatDateTime as renderDateTime, isValidDateOnly, isValidDateTime, parseDateOnly } from "./date-format.js?v=20261014-date-format";
 
 // Keep API calls same-origin. Deployment-specific routing belongs to the reverse proxy.
@@ -259,10 +259,10 @@ const arabicTranslations = Object.freeze({
   "Batches": "دفعات المخزون",
   "Expired batches": "دفعات منتهية الصلاحية",
   "Transactions": "حركات المخزون",
-  "Set target": "تحديد المستهدف",
+  "Set target": "تحديد حد الطلب",
   "Target": "الجهة المستهدفة",
   "Low stock": "مخزون منخفض",
-  "No target": "بدون مستهدف",
+  "No target": "بدون حد طلب",
   "Show zero-stock SKUs": "إظهار الأصناف ذات الرصيد الصفري",
   "Show empty batches": "إظهار الدفعات الخالية",
   "Operations control": "لوحة العمليات",
@@ -523,7 +523,7 @@ const arabicTranslations = Object.freeze({
   "Create product": "إنشاء منتج",
   "Save SKU": "حفظ كود الصنف",
   "Barcode": "الباركود",
-  "Size": "المقاس",
+  "Size": "شكل أو حجم العبوة",
   "Unknown SKU": "رمز صنف غير معروف",
   "SKU conflict": "تعارض في رمز الصنف",
   "No matching SKU": "لا يوجد رمز صنف مطابق",
@@ -603,7 +603,7 @@ const arabicTranslations = Object.freeze({
   "No rows are available for this workspace yet.": "لا توجد بيانات متاحة في مساحة العمل هذه حتى الآن.",
   "Lensee operations control center": "مركز التحكم في عمليات Lensee",
   "Products, SKUs, categories, and brands.": "المنتجات ورموز الأصناف والتصنيفات والعلامات التجارية.",
-  "Stock balances, batches, replenishment, and targets.": "أرصدة المخزون والدفعات وإعادة التوريد والمستهدفات.",
+  "Stock balances, batches, replenishment, and targets.": "أرصدة المخزون والدفعات وإعادة التوريد وحدود الطلب.",
   "Receipts, transfers, sales, returns, changes, and write-offs.": "الاستلامات والتحويلات والمبيعات والمرتجعات والاستبدالات والتسويات.",
   "Payment logs, approvals, cash records, and live remaining.": "سجلات الدفع والاعتمادات والحركات النقدية والمتبقي الحالي.",
   "Workflow alerts, stock alerts, and operational updates.": "تنبيهات سير العمل والمخزون والتحديثات التشغيلية.",
@@ -700,7 +700,7 @@ const arabicTranslations = Object.freeze({
   "Stock, batches, and replenishment": "المخزون والدفعات وإعادة التوريد",
   "Monitor available stock, reserved stock, replenishment gaps, blocked expiry batches, and the immutable stock ledger.": "تابع المخزون المتاح والمحجوز ونواقص إعادة التوريد والدفعات المحظورة بسبب انتهاء الصلاحية وسجل حركات المخزون.",
   "Available": "المتاح",
-  "Meant to be": "المستهدف",
+  "Meant to be": "حد الطلب",
   "Needed": "المطلوب",
   "Updated": "آخر تحديث",
   "Loading stock": "جارٍ تحميل المخزون",
@@ -721,7 +721,7 @@ const arabicTranslations = Object.freeze({
   "No locations": "لا توجد مواقع",
   "Catalog unavailable": "الكتالوج غير متاح",
   "No stock balances yet.": "لا توجد أرصدة مخزون حتى الآن.",
-  "No target-stock rows yet.": "لا توجد مستهدفات مخزون حتى الآن.",
+  "No target-stock rows yet.": "لا توجد حدود طلب للمخزون حتى الآن.",
   "Covered": "مغطى",
   "No batches yet.": "لا توجد دفعات مخزون حتى الآن.",
   "No expired batches.": "لا توجد دفعات منتهية الصلاحية.",
@@ -731,18 +731,18 @@ const arabicTranslations = Object.freeze({
   "pieces not set": "عدد القطع غير محدد",
   "No expiry": "بدون تاريخ انتهاء",
   "expired": "منتهي الصلاحية",
-  "Set Target Packs": "تحديد مستهدف العبوات",
-  "Target stock is measured in packs.": "يُقاس مستهدف المخزون بعدد العبوات.",
-  "Target packs must be a non-negative whole number.": "يجب أن يكون مستهدف العبوات عددًا صحيحًا لا يقل عن صفر.",
-  "Target packs updated.": "تم تحديث مستهدف العبوات.",
-  "Check the inventory filters or target packs.": "راجع عوامل تصفية المخزون أو قيمة مستهدف العبوات.",
+  "Set Target Packs": "تحديد حد الطلب للعبوات",
+  "Target stock is measured in packs.": "يُقاس حد الطلب للمخزون بعدد العبوات.",
+  "Target packs must be a non-negative whole number.": "يجب أن يكون حد الطلب للعبوات عددًا صحيحًا لا يقل عن صفر.",
+  "Target packs updated.": "تم تحديث حد الطلب للعبوات.",
+  "Check the inventory filters or target packs.": "راجع عوامل تصفية المخزون أو حد الطلب للعبوات.",
   "You do not have access to this inventory action.": "لا تملك صلاحية تنفيذ هذا الإجراء في المخزون.",
   "Could not load inventory data.": "تعذر تحميل بيانات المخزون.",
   "MainWarehouse": "المخزن الرئيسي",
   "SubWarehouse": "مخزن فرعي",
   "Online": "الأونلاين",
   "Retail": "نقطة بيع",
-  "Target packs": "مستهدف العبوات",
+  "Target packs": "حد الطلب للعبوات",
   "Available packs": "العبوات المتاحة",
   "Available pieces": "القطع المتاحة",
   "Reserved packs": "العبوات المحجوزة",
@@ -1084,7 +1084,7 @@ const arabicTranslations = Object.freeze({
   "Every stocktake line needs a SKU and non-negative whole-number count.": "يجب اختيار رمز صنف لكل بند وإدخال كمية فعلية صحيحة لا تقل عن صفر.",
   "Stocktake counts saved.": "تم حفظ كميات الجرد.",
   "Stocktake confirmed and ledger adjustments posted.": "تم اعتماد الجرد وتسجيل التسويات في سجل المخزون.",
-  "Review alerts, workflow updates, targets, and linked records without losing context.": "راجع التنبيهات وتحديثات سير العمل والمستهدفات والسجلات المرتبطة دون فقدان سياقها.",
+  "Review alerts, workflow updates, targets, and linked records without losing context.": "راجع التنبيهات وتحديثات سير العمل وحدود الطلب والسجلات المرتبطة دون فقدان سياقها.",
   "Visible": "الظاهرة",
   "Unread only": "غير المقروء فقط",
   "Previous": "السابق",
@@ -1206,7 +1206,7 @@ const arabicTranslations = Object.freeze({
   "Reference data": "البيانات المرجعية",
   "Categories and brands": "التصنيفات والعلامات التجارية",
   "Not set": "غير محدد",
-  "Can adjust targets": "يمكنه تعديل المستهدفات",
+  "Can adjust targets": "يمكنه تعديل حدود الطلب",
   "Assigned location": "الموقع المعيّن",
   "Ledger model": "نظام السجل",
   "Append-only stock history": "سجل مخزون غير قابل للحذف أو التعديل",
@@ -1234,7 +1234,7 @@ const arabicTranslations = Object.freeze({
   "Operations queue": "قائمة العمليات",
   "Create drafts, confirm movement, and inspect history.": "أنشئ المسودات، وأكد حركة المخزون، وراجع السجل.",
   "Create the operational draft on the rail, resolve stock lines in the workspace, then move the queue through confirmation and fulfillment.": "أنشئ مسودة العملية من المسار الجانبي، ثم حدد بنود المخزون داخل مساحة العمل، وبعدها حرّك قائمة الانتظار عبر التأكيد والتنفيذ.",
-  "Check balances, batches, targets, and replenishment.": "راجع الأرصدة والدفعات والمستهدفات وإعادة التوريد.",
+  "Check balances, batches, targets, and replenishment.": "راجع الأرصدة والدفعات وحدود الطلب وإعادة التوريد.",
   "Download operational evidence and review totals.": "نزّل مستندات التشغيل وراجع الإجماليات.",
   "Product totals": "إجماليات المنتجات",
   "Loading product totals": "جارٍ تحميل إجماليات المنتجات",
@@ -3386,7 +3386,7 @@ function renderSkuSection(product, canWrite) {
           <div class="field"><label for="sku-power-sign">${escapeHtml(foundationT("app.inline.powerSign"))}</label><select id="sku-power-sign" class="select"><option value="">${escapeHtml(foundationT("app.inline.none"))}</option><option value="+">+</option><option value="-">-</option></select></div>
           <div class="field"><label for="sku-power-value">${escapeHtml(foundationT("app.inline.powerValue"))}</label><input id="sku-power-value" class="input" type="number" step="0.25" min="0"></div>
           <div class="field"><label for="sku-color">${escapeHtml(foundationT("app.inline.color"))}</label><input id="sku-color" class="input"></div>
-          <div class="field"><label for="sku-size">${escapeHtml(foundationT(product.productType === "Solution" ? "app.inline.size" : "app.inline.package"))}</label><input id="sku-size" class="input"${product.productType === "Solution" ? "" : ` placeholder="${escapeHtml(foundationT("app.inline.packageExample"))}"`}></div>
+          <div class="field"><label for="sku-size">${escapeHtml(foundationT(product.productType === "Solution" ? "app.inline.size" : "app.inline.package"))}</label><input id="sku-size" class="input"${product.productType === "Solution" ? "" : ` placeholder="${escapeHtml(foundationT("app.inline.packageExample"))}"`}>${product.productType === "Solution" ? "" : `<div class="chip-list" aria-label="${escapeHtml(foundationT("app.inline.packageSuggestions"))}"><button class="chip" type="button" data-package-suggestion="Box">Box</button><button class="chip" type="button" data-package-suggestion="Vial">Vial</button><button class="chip" type="button" data-package-suggestion="Bottle">Bottle</button></div>`}</div>
           <div class="field"><label for="sku-barcode">${escapeHtml(foundationT("app.inline.barcode"))}</label><input id="sku-barcode" class="input"></div>
           <label class="field checkbox-field"><span>${escapeHtml(foundationT("app.inline.skuSellable"))}</span><input id="sku-sellable" type="checkbox" checked></label>
         </div>
@@ -3498,6 +3498,11 @@ function wireProductAdminActions(product) {
     }
   });
   document.getElementById("sku-reset").addEventListener("click", resetSkuForm);
+  document.querySelectorAll("[data-package-suggestion]").forEach((button) => button.addEventListener("click", () => {
+    const input = document.getElementById("sku-size");
+    input.value = button.dataset.packageSuggestion;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }));
   ["sku-power-sign", "sku-power-value", "sku-color", "sku-size"].forEach((id) => {
     document.getElementById(id).addEventListener("input", () => updateSkuPreview(product));
     document.getElementById(id).addEventListener("change", () => updateSkuPreview(product));
