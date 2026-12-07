@@ -26,7 +26,7 @@ function makeRunData(prefix = "E2E") {
     product: `${runId} Lens عميل <script>`,
     solution: `${runId} Solution`,
     skuColor: `${runId} Honey`,
-    skuSize: `M${Date.now().toString(36).slice(-4).toUpperCase()}`,
+    skuSize: "Box3",
     solutionSize: `${Date.now().toString().slice(-3)}ml`,
     barcode: `BC${Date.now()}${Math.floor(Math.random() * 1000)}`,
     merchant: `${runId} Merchant عميل`,
