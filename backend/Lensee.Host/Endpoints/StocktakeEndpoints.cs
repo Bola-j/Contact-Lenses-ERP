@@ -458,9 +458,15 @@ public sealed record UpsertStocktakeLinesRequest(IReadOnlyList<StocktakeCountLin
 
 public sealed record StocktakeCountLineRequest(Guid SkuId, string? LotNumber, DateOnly? ExpiryDate, int PhysicalCount, string? LineNote, int? PhysicalPackCount = null, int? PhysicalPieceCount = null);
 
-public sealed record StocktakeListResponse(Guid Id, Guid LocationId, string Status, int ProductsCounted, int TotalDiscrepancyUnits, DateTime CreatedAt, DateTime? ConfirmedAt);
+public sealed record StocktakeListResponse(Guid Id, Guid LocationId, string Status, int ProductsCounted, int TotalDiscrepancyUnits, DateTime CreatedAt, DateTime? ConfirmedAt)
+{
+    public string ReferenceNumber => DocumentRecordCodes.Create("STK", Id);
+}
 
-public sealed record StocktakeDetailResponse(Guid Id, Guid LocationId, DateTime SessionDate, string Status, Guid PerformedBy, Guid? ConfirmedBy, int ProductsCounted, int TotalDiscrepancyUnits, string? Notes, DateTime CreatedAt, DateTime? ConfirmedAt, IReadOnlyList<StocktakeLineResponse> Lines);
+public sealed record StocktakeDetailResponse(Guid Id, Guid LocationId, DateTime SessionDate, string Status, Guid PerformedBy, Guid? ConfirmedBy, int ProductsCounted, int TotalDiscrepancyUnits, string? Notes, DateTime CreatedAt, DateTime? ConfirmedAt, IReadOnlyList<StocktakeLineResponse> Lines)
+{
+    public string ReferenceNumber => DocumentRecordCodes.Create("STK", Id);
+}
 
 public sealed record StocktakeLineResponse(Guid Id, Guid SkuId, string? LotNumber, DateOnly? ExpiryDate, int SystemQtyBefore, int PhysicalCount, int Delta, int BaselineStockRowVersion, string? LineNote, int SystemPackCount, int SystemPieceCount, int PhysicalPackCount, int PhysicalPieceCount, int DeltaPackCount, int DeltaPieceCount, int? PiecesPerPackSnapshot = null, int? DeltaPhysicalPieces = null);
 

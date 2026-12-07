@@ -1,5 +1,5 @@
-using System.Numerics;
 using System.Globalization;
+using Lensee.Host.Infrastructure;
 using Lensee.Modules.Reporting.Application;
 using Lensee.Modules.Reporting.Application.Abstractions;
 using Lensee.Modules.Reporting.Application.Models;
@@ -13,20 +13,6 @@ namespace Lensee.Host.Endpoints;
 
 public static partial class ReportsEndpoints
 {
-    private static string DocumentRecordCode(string prefix, Guid id)
-    {
-        const string alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-        var value = new BigInteger(id.ToByteArray(), isUnsigned: true, isBigEndian: false);
-        var characters = new char[26];
-        for (var index = characters.Length - 1; index >= 0; index--)
-        {
-            characters[index] = alphabet[(int)(value & 31)];
-            value >>= 5;
-        }
-
-        return $"{prefix}-{new string(characters)}";
-    }
-
     private static DocumentModel BuildAnalyticalDocument(
         string key,
         object value,
@@ -44,8 +30,8 @@ public static partial class ReportsEndpoints
             "payments" => BuildTableDocument(key, "Payments report", language, generatedBy, generatedAtUtc,
                 [Column("Payment", ColumnDataType.Code), Column("Operation", ColumnDataType.Code), Column("Merchant", ColumnDataType.Code), Column("Method"), Column("Total", ColumnDataType.Money), Column("Paid", ColumnDataType.Money), Column("Remaining", ColumnDataType.Money), Column("Refund due", ColumnDataType.Money), Column("Settlement"), Column("Workflow")],
                 ((IEnumerable<PaymentReportRow>)value).Select(row => new TableRow([
-                    new DocumentCell.Code(DocumentRecordCode("PAY", row.Id)), new DocumentCell.Code(row.OperationNumber ?? DocumentRecordCode("OP", row.OperationId)),
-                    new DocumentCell.Code(row.MerchantId.HasValue ? DocumentRecordCode("MER", row.MerchantId.Value) : string.Empty), Text(row.PaymentMethod),
+                    new DocumentCell.Code(DocumentRecordCodes.Create("PAY", row.Id)), new DocumentCell.Code(row.OperationNumber ?? DocumentRecordCodes.Create("OP", row.OperationId)),
+                    new DocumentCell.Code(row.MerchantId.HasValue ? DocumentRecordCodes.Create("MER", row.MerchantId.Value) : string.Empty), Text(row.PaymentMethod),
                     new DocumentCell.Money(row.TotalAmount), new DocumentCell.Money(row.AmountPaid), new DocumentCell.Money(row.RemainingAmount), new DocumentCell.Money(row.RefundDue), Text(Localized(row.SettlementStatus, language)), Text(Localized(row.Status, language))])).ToList()),
             "supply" => BuildTableDocument(key, "Supply landed cost report", language, generatedBy, generatedAtUtc,
                 [Column("Shipment", ColumnDataType.Code), Column("Supplier"), Column("Invoice", ColumnDataType.Code), Column("Status"), Column("Quantity", ColumnDataType.Integer), Column("Products", ColumnDataType.Money), Column("Import costs", ColumnDataType.Money), Column("Landed total", ColumnDataType.Money), Column("Receipt operation", ColumnDataType.Code), Column("Created", ColumnDataType.DateTime)],

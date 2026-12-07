@@ -1,6 +1,6 @@
 import { formatDateTime as formatSharedDateTime } from "../date-format.js?v=20261014-date-format";
-import en from "./en.js?v=20261204-inventory-label-package-cache-bust";
-import ar from "./ar.js?v=20261204-inventory-label-package-cache-bust";
+import en from "./en.js?v=20261207-white-panels-ar-v2";
+import ar from "./ar.js?v=20261207-white-panels-ar-v2";
 
 const languageKey = "lensee.language";
 const dictionaries = Object.freeze({ en, ar });
