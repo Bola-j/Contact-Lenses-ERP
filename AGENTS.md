@@ -792,3 +792,50 @@ The goal is not:
 The goal is:
 
 > A real employee can perform the intended business operation through the UI, understand what happened, obtain the correct result, and hand the workflow naturally to the next employee without hidden corruption, confusion or developer intervention.
+
+---
+
+# 26. App-wide UI polish and Arabic localization guidance
+
+Use this guidance when polishing the remaining app sections. The current Stock workspace is the visual reference for the established Lensee theme and level of clarity.
+
+## Preserve the existing experience
+
+- Treat this work as a visual and presentation pass. Keep existing workflows, page structure, navigation, role-based visibility, controls, validation, and stored/API values unchanged unless the user explicitly requests a behavior change.
+- Preserve existing control patterns. When a familiar selector, line editor, table, status, or action pattern already exists elsewhere in the app, reuse it for consistency instead of inventing a new interaction.
+- Keep changes focused on the requested section. Do not refactor unrelated frontend or backend logic while polishing presentation.
+- Preserve all existing user changes and persistent data.
+
+## Visual style
+
+- Keep the current font stack and font behavior. Do not add, import, or substitute fonts.
+- Follow the existing Lensee palette and tokens in `frontend/styles.css`: dark navy navigation, slate-blue primary actions, warm gold stock accents, white and cool gray-blue surfaces, and the existing ink, muted, border, success, warning, and danger colors.
+- Improve hierarchy with readable contrast, consistent spacing, clear grouping, and visible borders. Distinguish page headings, section headings, form groups, tables, status badges, and secondary information without making the screens noisy.
+- Prefer existing CSS variables and shared components. Scope section-specific selectors to that section; avoid broad overrides that unexpectedly change other pages.
+- Keep borders and shadows restrained and consistent with the Stock workspace. Use color together with text, shape, or icon cues so status meaning does not depend on color alone.
+- Keep transitions short and purposeful. Respect `prefers-reduced-motion`; never make animation necessary to understand or complete an action.
+- Keep layouts responsive and make sure floating controls do not cover important content or actions on narrow screens.
+
+## Arabic and RTL
+
+- Treat Arabic as a complete, domain-relevant presentation language across the app, not as a partial label overlay. Translate system-defined labels, statuses, transaction types, controlled values, empty states, and user-facing messages in context.
+- Keep canonical enum codes, identifiers, payloads, and stored values unchanged. Add matching dictionary keys in `frontend/i18n/ar.js` and `frontend/i18n/en.js` when introducing translated UI text.
+- For an unmapped system-controlled value, show a clear Arabic fallback on Arabic screens; do not expose raw English enum names or machine codes.
+- Preserve user-entered product, supplier, location, category, brand, note, and reason text exactly as entered. Do not translate or normalize names while rendering them.
+- Keep business references such as SKU, SUP, OP, invoice, lot, and STK values unchanged. Isolate Latin references with `<bdi dir="ltr">`; use `dir="auto">` or `<bdi dir="auto">` for user-entered text that may mix Arabic and Latin characters.
+- Use logical CSS properties such as `margin-inline`, `padding-inline`, `inset-inline`, and `border-inline` so layouts mirror correctly. Do not hard-code left/right assumptions for Arabic.
+- Keep the current language’s direction, fonts, keyboard focus, labels, and accessible names correct. A visible Arabic label must not alter the underlying value submitted to the API.
+
+## Stock & Catalog in-page navigation
+
+- Keep clearly labeled shortcut buttons near the top of the Inventory, Supply, Catalog, and Stocktake workspaces so users can jump directly to their main page sections.
+- Include only destinations visible to the current role; keep shortcut labels localized in English and Arabic, layout RTL-safe, keyboard-accessible, high-contrast, and touch-friendly.
+- Keep shortcut rows sticky while scrolling, follow the section currently in view, honor reduced-motion settings, and offset jumps for the row's actual height so it never covers the destination.
+- Preserve existing fonts, the Lensee theme, workflows, and role-based controls.
+
+## Applying the polish to each section
+
+1. Review the section in the running UI in Arabic and English and note its existing controls, information hierarchy, and role-specific actions.
+2. Make a focused styling and copy change that follows the existing Stock workspace reference and preserves the section’s behavior.
+3. Review both directions, narrow and wide layouts, visible status distinctions, focus states, and the section’s role-based controls.
+4. When changing served frontend assets, update the relevant cache-busting version chain and refresh only the necessary app container. Preserve the database and unrelated running services.

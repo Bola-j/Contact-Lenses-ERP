@@ -1298,7 +1298,7 @@ public static partial class ReportsEndpoints
 
         var summary = new List<PdfFact>
         {
-            new("Receipt no.", DocumentRecordCode("PAY", log.Id)),
+            new("Receipt no.", DocumentRecordCodes.Create("PAY", log.Id)),
             new("Date", FormatDateTime(log.LastModifiedAt)),
             new("Merchant", merchant?.BusinessName ?? operation?.ClientName ?? "Anonymous buyer"),
             new("Method", DescribePaymentMethod(log.PaymentMethod)),
@@ -1371,7 +1371,7 @@ public static partial class ReportsEndpoints
         var document = BuildEnterpriseDocument(
             isCashReceipt ? "Cash collection receipt" : "Payment receipt",
             isCashReceipt ? "Cash collection and accountant approval detail" : "Financial collection and review detail",
-            DocumentRecordCode(isCashReceipt ? "CASH" : "PAY", log.Id),
+            DocumentRecordCodes.Create(isCashReceipt ? "CASH" : "PAY", log.Id),
             summary,
             sections,
             language,
@@ -1544,7 +1544,7 @@ public static partial class ReportsEndpoints
                                 var operationNumber = operations.FirstOrDefault(operation => operation.Id == operationId)?.OperationNumber;
                                 if (!string.IsNullOrWhiteSpace(operationNumber)) references.Add(operationNumber);
                             }
-                            if (entry.PaymentId is { } paymentId) references.Add(DocumentRecordCode("PAY", paymentId));
+                            if (entry.PaymentId is { } paymentId) references.Add(DocumentRecordCodes.Create("PAY", paymentId));
 
                             return (IReadOnlyList<string>)new[]
                             {
@@ -1589,7 +1589,7 @@ public static partial class ReportsEndpoints
                         ["Payment log", "Operation", "Method", "Status", "Total", "Paid", "Remaining", "Initialized by"],
                         paymentLogs.Select(log => (IReadOnlyList<string>)new[]
                         {
-                            DocumentRecordCode("PAY", log.Id),
+                            DocumentRecordCodes.Create("PAY", log.Id),
                             operations.FirstOrDefault(operation => operation.Id == log.OperationId)?.OperationNumber ?? "Unavailable",
                             DescribePaymentMethod(log.PaymentMethod),
                             log.Status,
@@ -1660,7 +1660,7 @@ public static partial class ReportsEndpoints
         var document = BuildEnterpriseDocument(
             "Merchant statement",
             "Commercial relationship and financial position",
-            DocumentRecordCode("MER", merchant.Id),
+            DocumentRecordCodes.Create("MER", merchant.Id),
             summary,
             sections,
             language,
@@ -1706,7 +1706,7 @@ public static partial class ReportsEndpoints
         var userLookup = await LoadUserLookupAsync(identityDbContext, session, cancellationToken);
         var summary = new List<PdfFact>
         {
-            new("Session", DocumentRecordCode("STK", session.Id)),
+            new("Session", DocumentRecordCodes.Create("STK", session.Id)),
             new("Location", location?.Name ?? "Unavailable"),
             new("Status", session.Status),
             new("Performed by", GetUserDisplayName(session.PerformedBy, userLookup)),
@@ -1768,7 +1768,7 @@ public static partial class ReportsEndpoints
         var document = BuildEnterpriseDocument(
             "Stocktake summary",
             "Physical count and discrepancy review",
-            DocumentRecordCode("STK", session.Id),
+            DocumentRecordCodes.Create("STK", session.Id),
             summary,
             sections,
             language,

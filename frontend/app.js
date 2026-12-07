@@ -3,10 +3,11 @@ import {
   canonicalSystemValue as readCanonicalSystemValue,
   contextualReference,
   findVisibleUuidLeaks,
-  sanitizeVisibleText
+  sanitizeVisibleText,
+  uuidPattern
 } from "./localization.js?v=20261002-sale-line-kinds";
-import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20261204-inventory-label-package-lines";
-import enMessages from "./i18n/en.js?v=20261204-inventory-label-package-lines";
+import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20261207-white-panels-ar-v2";
+import enMessages from "./i18n/en.js?v=20261207-white-panels-ar-v2";
 import { formatDateOnly as renderDateOnly, formatDateTime as renderDateTime, isValidDateOnly, isValidDateTime, parseDateOnly } from "./date-format.js?v=20261014-date-format";
 
 // Keep API calls same-origin. Deployment-specific routing belongs to the reverse proxy.
@@ -187,6 +188,11 @@ let currentLanguage = getFoundationLanguage();
 let applyingLanguage = false;
 
 const arabicTranslations = Object.freeze({
+  "Back to top": "العودة إلى أعلى الصفحة",
+  "Shopify": "شوبيفاي",
+  "Create or revise an operation, resolve its stock lines, then track it through confirmation and fulfillment.": "أنشئ العملية أو عدّلها، وحدد أصناف المخزون، ثم تابعها خلال التأكيد والتنفيذ.",
+  "Review online orders, fix product links, and resolve exceptions before warehouse fulfillment.": "راجع الطلبات الإلكترونية، وأصلح ربط الأصناف، وعالج الاستثناءات قبل تنفيذها في المخزن.",
+  "Review successful system activity by person, time, area, and related record.": "راجع أنشطة النظام الناجحة حسب المنفذ والوقت والقسم والسجل المرتبط.",
   "Sign In": "تسجيل الدخول",
   "Identity": "الهوية وتسجيل الدخول",
   "Overview": "نظرة عامة",
@@ -564,6 +570,9 @@ const arabicTranslations = Object.freeze({
   "Money": "الماليات",
   "Stock": "المخزون",
   "Oversight": "المتابعة والإدارة",
+  "Finance & reports": "المالية والتقارير",
+  "Stock & catalog": "المخزون والكتالوج",
+  "Company management": "إدارة الشركة",
   "Open navigation": "فتح التنقل",
   "Close navigation": "إغلاق التنقل",
   "Open work": "عمل مفتوح",
@@ -1545,17 +1554,115 @@ function systemValueLabel(value, fallback = "-") {
   const raw = String(value ?? "").trim();
   if (!raw) return fallback;
   const translated = uiText(raw);
-  return translated && translated !== raw ? translated : humanizeSystemName(raw) || fallback;
+  if (translated && translated !== raw) return translated;
+  return getFoundationLanguage() === "ar"
+    ? foundationT("audit.unknownControlledValue")
+    : humanizeSystemName(raw) || fallback;
+}
+
+const stockValueTranslationKeys = Object.freeze({
+  Draft: "stock.values.status.draft",
+  Arrived: "stock.values.status.arrived",
+  PartiallyReceived: "stock.values.status.partiallyReceived",
+  Received: "stock.values.status.received",
+  Confirmed: "stock.values.status.confirmed",
+  Cancelled: "stock.values.status.cancelled",
+  Active: "stock.values.status.active",
+  Inactive: "stock.values.status.inactive",
+  Expired: "stock.values.reason.expired",
+  Create: "stock.values.supplyAction.create",
+  Update: "stock.values.supplyAction.update",
+  ArrivalConfirm: "stock.values.supplyAction.arrivalConfirm",
+  ReceivingSessionCreate: "stock.values.supplyAction.receivingSessionCreate",
+  ReceivingSessionConfirm: "stock.values.supplyAction.receivingSessionConfirm",
+  Cancel: "stock.values.supplyAction.cancel",
+  SupplyPaymentCreate: "stock.values.supplyAction.supplyPaymentCreate",
+  Lens: "stock.values.productType.lens",
+  Solution: "stock.values.productType.solution",
+  SinglePiece: "stock.values.sellMode.singlePiece",
+  SealedPackOnly: "stock.values.sellMode.sealedPackOnly",
+  Both: "stock.values.sellMode.both",
+  Batch: "stock.values.expiryType.batch",
+  None: "stock.values.expiryType.none",
+  Daily: "stock.values.duration.daily",
+  Monthly: "stock.values.duration.monthly",
+  Annual: "stock.values.duration.annual",
+  MainWarehouse: "stock.values.locationType.mainWarehouse",
+  SubWarehouse: "stock.values.locationType.subWarehouse",
+  Retail: "stock.values.locationType.retail",
+  Online: "stock.values.locationType.online",
+  Receipt: "stock.values.transaction.receipt",
+  Sale: "stock.values.transaction.sale",
+  ReserveInWarehouse: "stock.values.transaction.reserveInWarehouse",
+  ReserveWithRep: "stock.values.transaction.reserveWithRep",
+  ReserveReleaseInWarehouse: "stock.values.transaction.reserveReleaseInWarehouse",
+  ReserveReleaseWithRep: "stock.values.transaction.reserveReleaseWithRep",
+  WriteOff: "stock.values.transaction.writeOff",
+  SupplyOut: "stock.values.transaction.supplyOut",
+  SupplyIn: "stock.values.transaction.supplyIn",
+  StocktakeAdjustment: "stock.values.transaction.stocktakeAdjustment",
+  ChangeOut: "stock.values.transaction.changeOut",
+  ChangeIn: "stock.values.transaction.changeIn",
+  ReturnIn: "stock.values.transaction.returnIn",
+  ReturnRestore: "stock.values.transaction.returnRestore",
+  PackOpen: "stock.values.transaction.packOpen",
+  QuarantineIn: "stock.values.transaction.quarantineIn",
+  QuarantineRelease: "stock.values.transaction.quarantineRelease",
+  QuarantineWriteOff: "stock.values.transaction.quarantineWriteOff"
+});
+
+function stockSystemValueLabel(value, kind = "value") {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "-";
+  if (currentLanguage !== "ar") return humanizeSystemName(raw) || "-";
+  const key = stockValueTranslationKeys[raw];
+  if (key) return foundationT(key);
+  const fallbackKeys = {
+    status: "stock.values.unknownStatus",
+    transaction: "stock.values.unknownTransactionType",
+    supplyAction: "stock.values.unknownSupplyAction",
+    reason: "stock.values.unknownReason",
+    productType: "stock.values.unknownProductType",
+    locationType: "stock.values.unknownLocationType",
+    sellMode: "stock.values.unknownSellMode",
+    expiryType: "stock.values.unknownExpiryType",
+    duration: "stock.values.unknownDuration"
+  };
+  return foundationT(fallbackKeys[kind] || "stock.values.unknown");
 }
 
 function operationStatusLabel(status) {
   const key = {
-    Draft: "payments.draft", Confirmed: "payments.confirmed", Reserved: "app.inline.reserved",
+    Draft: "payments.draft", PendingApproval: "payments.pendingApproval", Approved: "operations.status.approved",
+    Rejected: "payments.rejected", Confirmed: "payments.confirmed", Reserved: "app.inline.reserved",
     Shipped: "app.inline.shipped", Received: "reports.received", Completed: "payments.completed",
     Cancelled: "payments.cancelled", Dispatched: "app.inline.dispatched",
     Delivered: "app.inline.delivered", FailedDelivery: "app.inline.failedDelivery"
   }[status];
-  return key ? foundationT(key) : systemValueLabel(status);
+  if (key) return foundationT(key);
+  return currentLanguage === "ar" ? foundationT("operations.status.unknown") : humanizeSystemName(status) || "-";
+}
+
+function crmValueLabel(value) {
+  const keys = {
+    Merchant: "customer.merchant", Pharmacy: "app.inline.pharmacy", Oculist: "app.inline.oculist",
+    BeautyCenter: "app.inline.beautyCenter", Other: "finance.expenses.other",
+    Active: "admin.status.active", Inactive: "admin.status.inactive"
+  };
+  if (keys[value]) return foundationT(keys[value]);
+  return currentLanguage === "ar" ? foundationT("crm.unknownValue") : humanizeSystemName(value) || "-";
+}
+
+function companyValueLabel(value, fallbackKey) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "-";
+  const translated = uiText(raw);
+  if (translated && translated !== raw) return translated;
+  return currentLanguage === "ar" ? foundationT(fallbackKey) : humanizeSystemName(raw) || "-";
+}
+
+function isolateBidi(value) {
+  return `\u2068${String(value ?? "")}\u2069`;
 }
 
 function applyLanguage(root = document.body) {
@@ -1715,7 +1822,14 @@ document.addEventListener("click", (event) => {
         applyPaymentsView(segment.dataset.paymentView);
         void loadPaymentViewPanel(segment.dataset.paymentView);
       }
-      target.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (segment.closest(".workspace-shortcuts")) {
+        const shortcutNav = segment.closest(".workspace-shortcuts");
+        target.style.scrollMarginBlockStart = `${shortcutNav.getBoundingClientRect().height + 12}px`;
+        const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        target.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
+      } else {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
     }
   }
 
@@ -1731,6 +1845,18 @@ document.addEventListener("click", (event) => {
     setSidebarOpen(false);
   }
 });
+
+const backToTopButton = document.getElementById("back-to-top");
+function syncBackToTopButton() {
+  if (backToTopButton) backToTopButton.hidden = window.scrollY < 320;
+}
+window.addEventListener("scroll", syncBackToTopButton, { passive: true });
+backToTopButton?.addEventListener("click", () => {
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (reduceMotion) window.scrollTo(0, 0);
+  else window.scrollTo({ top: 0, behavior: "smooth" });
+});
+syncBackToTopButton();
 
 document.addEventListener("submit", (event) => {
   const form = event.target;
@@ -2372,6 +2498,9 @@ function renderNav(auth) {
     groupLabel.textContent = foundationT(navGroupTranslationKeys.get(group.label) || group.label);
     groupNode.appendChild(groupLabel);
 
+    const groupItems = document.createElement("ul");
+    groupItems.className = "nav-group-items";
+    groupItems.setAttribute("aria-label", groupLabel.textContent);
     for (const href of visibleItems) {
       const link = document.createElement("a");
       link.href = `#${href}`;
@@ -2382,8 +2511,11 @@ function renderNav(auth) {
       if (path === href) {
         link.setAttribute("aria-current", "page");
       }
-      groupNode.appendChild(link);
+      const item = document.createElement("li");
+      item.appendChild(link);
+      groupItems.appendChild(item);
     }
+    groupNode.appendChild(groupItems);
 
     nav.appendChild(groupNode);
   }
@@ -2430,6 +2562,47 @@ function emptyState(message, actionHtml = "") {
 
 function segmentedControl(items) {
   return `<div class="segmented-control" role="tablist">${items.map((item, index) => `<button type="button" data-scroll-target="${escapeHtml(item.target)}"${item.view ? ` data-payment-view="${escapeHtml(item.view)}"` : ""} role="tab" aria-selected="${index === 0 ? "true" : "false"}">${escapeHtml(uiText(item.label))}</button>`).join("")}</div>`;
+}
+
+let workspaceShortcutScrollHandler = null;
+let workspaceShortcutResizeHandler = null;
+let workspaceShortcutFrame = 0;
+
+function workspaceShortcuts(items) {
+  return `<nav class="workspace-shortcuts" aria-label="${escapeHtml(foundationT("navigation.pageSections"))}">${items.map((item, index) => `<button type="button" class="workspace-shortcut${index === 0 ? " is-active" : ""}" data-scroll-target="${escapeHtml(item.target)}" aria-controls="${escapeHtml(item.target)}"${index === 0 ? ' aria-current="location"' : ""}>${escapeHtml(foundationT(item.label))}</button>`).join("")}</nav>`;
+}
+
+function wireWorkspaceShortcuts() {
+  if (workspaceShortcutScrollHandler) window.removeEventListener("scroll", workspaceShortcutScrollHandler);
+  if (workspaceShortcutResizeHandler) window.removeEventListener("resize", workspaceShortcutResizeHandler);
+  if (workspaceShortcutFrame) cancelAnimationFrame(workspaceShortcutFrame);
+
+  const nav = document.querySelector(".workspace-shortcuts");
+  if (!nav) return;
+  const buttons = [...nav.querySelectorAll("[data-scroll-target]")];
+  const sections = buttons.map((button) => document.getElementById(button.dataset.scrollTarget)).filter(Boolean);
+  const updateActiveShortcut = () => {
+    workspaceShortcutFrame = 0;
+    const threshold = nav.getBoundingClientRect().bottom + 20;
+    let activeIndex = 0;
+    sections.forEach((section, index) => {
+      if (section.getBoundingClientRect().top <= threshold) activeIndex = index;
+    });
+    buttons.forEach((button, index) => {
+      const active = index === activeIndex;
+      button.classList.toggle("is-active", active);
+      if (active) button.setAttribute("aria-current", "location");
+      else button.removeAttribute("aria-current");
+    });
+  };
+  const scheduleUpdate = () => {
+    if (!workspaceShortcutFrame) workspaceShortcutFrame = requestAnimationFrame(updateActiveShortcut);
+  };
+  workspaceShortcutScrollHandler = scheduleUpdate;
+  workspaceShortcutResizeHandler = scheduleUpdate;
+  window.addEventListener("scroll", workspaceShortcutScrollHandler, { passive: true });
+  window.addEventListener("resize", workspaceShortcutResizeHandler);
+  scheduleUpdate();
 }
 
 function applyPaymentsView(view = "merchant") {
@@ -2945,7 +3118,7 @@ function renderCatalog() {
   const auth = getAuth();
   const canWrite = isSystemAdminRole(auth?.user.role);
   document.getElementById("view").innerHTML = `
-    <section class="catalog-hero">
+    <section class="catalog-hero stock-catalog-hero">
       <div>
         <p class="eyebrow">${escapeHtml(foundationT("navigation.catalog"))}</p>
         <h2>${escapeHtml(foundationT("app.catalogMasterData"))}</h2>
@@ -2958,9 +3131,19 @@ function renderCatalog() {
       </div>
     </section>
 
-    <section class="catalog-layout">
+    ${workspaceShortcuts([
+      { target: "catalog-filters", label: "app.catalogFilters" },
+      { target: "catalog-products-section", label: "app.catalogProducts" },
+      { target: "catalog-detail", label: "shortcuts.productDetails" },
+      ...(canWrite ? [
+        { target: "catalog-editor", label: "app.catalogProductEditor" },
+        { target: "catalog-categories-brands", label: "shortcuts.categoriesBrands" }
+      ] : [])
+    ])}
+
+    <section class="catalog-layout stock-catalog-layout">
       <aside class="catalog-side">
-        <section class="band compact-band">
+        <section class="band compact-band" id="catalog-filters">
           <div class="section-head"><h2>${escapeHtml(foundationT("app.catalogFilters"))}</h2><button id="catalog-refresh" class="button secondary" type="button">${escapeHtml(foundationT("common.refresh"))}</button></div>
           <div class="field"><label for="catalog-search">${escapeHtml(foundationT("app.catalogSearch"))}</label><input id="catalog-search" class="input" placeholder="${escapeHtml(foundationT("app.catalogSearchPlaceholder"))}"></div>
           <label class="check-field"><input id="catalog-include-inactive" type="checkbox" checked><span>${escapeHtml(foundationT("app.catalogShowInactive"))}</span></label>
@@ -2969,7 +3152,7 @@ function renderCatalog() {
       </aside>
 
       <section class="catalog-main">
-        <section class="band">
+        <section class="band" id="catalog-products-section">
           <div class="section-head"><h2>${escapeHtml(foundationT("app.catalogProducts"))}</h2><span class="status-pill ${canWrite ? "status-ok" : "status-muted"}">${escapeHtml(uiText(canWrite ? "Writable" : "Read only"))}</span></div>
           <div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("app.catalogName"))}</th><th>${escapeHtml(foundationT("payments.type"))}</th><th>${escapeHtml(foundationT("app.catalogBrand"))}</th><th>${escapeHtml(foundationT("finance.expenses.category"))}</th><th>${escapeHtml(foundationT("app.catalogPack"))}</th><th>${escapeHtml(foundationT("payments.status"))}</th>${canWrite ? `<th>${escapeHtml(foundationT("payments.actions"))}</th>` : ""}</tr></thead><tbody id="catalog-products"><tr><td colspan="${canWrite ? 7 : 6}">${escapeHtml(foundationT("app.catalogLoading"))}</td></tr></tbody></table></div>
         </section>
@@ -2981,6 +3164,7 @@ function renderCatalog() {
     </section>`;
 
   document.getElementById("catalog-refresh").addEventListener("click", refreshCatalogWorkspace);
+  wireWorkspaceShortcuts();
   document.getElementById("catalog-search").addEventListener("input", debounce(loadCatalogProducts, 250));
   document.getElementById("catalog-include-inactive").addEventListener("change", loadCatalogProducts);
 
@@ -3017,7 +3201,7 @@ function isSystemAdminRole(role) {
 function renderCatalogWritePanel() {
   return `
     <section class="write-stack">
-      <section class="band">
+      <section class="band" id="catalog-editor">
         <div class="section-head"><h2>${escapeHtml(foundationT("app.catalogProductEditor"))}</h2><button class="button secondary" id="product-reset" type="button">${escapeHtml(foundationT("app.catalogNew"))}</button></div>
         <form class="form wide-form" id="product-form">
           <input type="hidden" id="product-id">
@@ -3040,7 +3224,7 @@ function renderCatalogWritePanel() {
         </form>
       </section>
 
-      <section class="catalog-admin-grid">
+      <section class="catalog-admin-grid" id="catalog-categories-brands">
         <section class="band compact-band">
           <div class="section-head"><h2>${escapeHtml(foundationT("app.inline.categories"))}</h2><button class="button secondary" id="category-reset" type="button">${escapeHtml(foundationT("app.catalogNew"))}</button></div>
           <form class="form" id="category-form">
@@ -3299,9 +3483,9 @@ async function loadCatalogProducts() {
       ? `<tr><td colspan="${canWrite ? 7 : 6}">${escapeHtml(foundationT("app.catalogNoProducts"))}</td></tr>`
       : result.items.map((product) => `
         <tr class="click-row ${product.id === selectedProductId ? "selected-row" : ""}" data-product-id="${escapeHtml(product.id)}">
-          <td>${escapeHtml(product.name)}</td><td>${escapeHtml(systemValueLabel(product.productType))}</td><td>${escapeHtml(product.brandName)}</td>
-          <td>${escapeHtml(product.categoryName)}</td><td>${formatPackHint(product)}</td>
-          <td><span class="status-pill ${product.isActive ? "status-ok" : "status-muted"}">${escapeHtml(uiText(product.isActive ? "Active" : "Inactive"))}</span></td>
+          <td dir="auto">${escapeHtml(product.name)}</td><td>${escapeHtml(stockSystemValueLabel(product.productType, "productType"))}</td><td dir="auto">${escapeHtml(product.brandName)}</td>
+          <td dir="auto">${escapeHtml(product.categoryName)}</td><td>${formatPackHint(product)}</td>
+          <td><span class="status-pill ${product.isActive ? "status-ok" : "status-muted"}">${escapeHtml(stockSystemValueLabel(product.isActive ? "Active" : "Inactive", "status"))}</span></td>
           ${canWrite ? `<td><button class="button secondary table-action" type="button" data-product-edit="${escapeHtml(product.id)}">${escapeHtml(foundationT("app.catalogEdit"))}</button></td>` : ""}
         </tr>`).join("");
     tbody.querySelectorAll("[data-product-id]").forEach((row) => row.addEventListener("click", () => loadCatalogDetail(row.dataset.productId)));
@@ -3335,17 +3519,17 @@ async function loadCatalogDetail(productId) {
     const product = await request(`/api/v1/catalog/products/${productId}`);
     detail.innerHTML = `
       <div class="section-head">
-        <div><h2>${escapeHtml(product.name)}</h2><p class="muted-text">${escapeHtml(product.brandName)} - ${escapeHtml(product.categoryName)}</p></div>
+        <div><h2 dir="auto">${escapeHtml(product.name)}</h2><p class="muted-text" dir="auto">${escapeHtml(product.brandName)} - ${escapeHtml(product.categoryName)}</p></div>
         <div class="inline-actions">
-          <span class="status-pill ${product.isActive ? "status-ok" : "status-muted"}">${escapeHtml(uiText(product.isActive ? "Active" : "Inactive"))}</span>
+          <span class="status-pill ${product.isActive ? "status-ok" : "status-muted"}">${escapeHtml(stockSystemValueLabel(product.isActive ? "Active" : "Inactive", "status"))}</span>
           ${canWrite ? `<button class="button secondary" id="edit-product" type="button">${escapeHtml(foundationT("app.catalogEdit"))}</button><button class="button secondary" id="toggle-product" type="button">${escapeHtml(uiText(product.isActive ? "Deactivate" : "Reactivate"))}</button>` : ""}
         </div>
       </div>
       <div class="detail-grid">
-        <div><span>${escapeHtml(foundationT("payments.type"))}</span><strong>${escapeHtml(systemValueLabel(product.productType))}</strong></div>
-        <div><span>${escapeHtml(foundationT("app.sellMode"))}</span><strong>${escapeHtml(product.sellMode ? systemValueLabel(product.sellMode) : foundationT("app.notSet"))}</strong></div>
+        <div><span>${escapeHtml(foundationT("payments.type"))}</span><strong>${escapeHtml(stockSystemValueLabel(product.productType, "productType"))}</strong></div>
+        <div><span>${escapeHtml(foundationT("app.sellMode"))}</span><strong>${escapeHtml(product.sellMode ? stockSystemValueLabel(product.sellMode, "sellMode") : foundationT("app.notSet"))}</strong></div>
         <div><span>${escapeHtml(foundationT("app.piecesPerPack"))}</span><strong>${escapeHtml(product.piecesPerPack || foundationT("app.notSet"))}</strong></div>
-        <div><span>${escapeHtml(foundationT("app.catalogExpiry"))}</span><strong>${escapeHtml(product.expiryType ? systemValueLabel(product.expiryType) : foundationT("app.notSet"))}</strong></div>
+        <div><span>${escapeHtml(foundationT("app.catalogExpiry"))}</span><strong>${escapeHtml(product.expiryType ? stockSystemValueLabel(product.expiryType, "expiryType") : foundationT("app.notSet"))}</strong></div>
         <div><span>${escapeHtml(foundationT("app.catalogOpeningValidity"))}</span><strong>${escapeHtml(formatOpeningValidity(product))}</strong></div>
       </div>
       <p class="muted-text">${escapeHtml(foundationT("app.catalogBatchExpiryHelp"))}</p>
@@ -3363,16 +3547,17 @@ async function loadCatalogDetail(productId) {
 function formatOpeningValidity(product) {
   const opened = product.openedExpiryDuration || product.sealedExpiryDuration;
   const rate = product.openedExpiryRate;
-  if (opened && rate) return `${opened} (${rate})`;
-  return opened || rate || foundationT("app.notSet");
+  const displayRate = rate && currentLanguage === "ar" ? stockSystemValueLabel(rate, "duration") : rate;
+  if (opened && displayRate) return `${opened} (${displayRate})`;
+  return opened || displayRate || foundationT("app.notSet");
 }
 
 function renderSkuSection(product, canWrite) {
   const skuGroups = groupSkusByColor(product.skus);
   const columnCount = canWrite ? 7 : 6;
   const renderSkuRow = (sku) => `
-        <tr><td>${escapeHtml(sku.skuCode)}</td><td>${escapeHtml(formatPower(sku))}</td><td>${escapeHtml(sku.colorName || "-")}</td><td>${escapeHtml(sku.size || "-")}</td><td>${escapeHtml(sku.barcode || "-")}</td>
-        <td><span class="status-pill ${sku.isActive ? "status-ok" : "status-muted"}">${escapeHtml(uiText(sku.isActive ? "Active" : "Inactive"))}</span></td>
+        <tr><td><bdi dir="ltr">${escapeHtml(sku.skuCode)}</bdi></td><td><bdi dir="ltr">${escapeHtml(formatPower(sku))}</bdi></td><td dir="auto">${escapeHtml(sku.colorName || "-")}</td><td dir="auto">${escapeHtml(sku.size || "-")}</td><td><bdi dir="auto">${escapeHtml(sku.barcode || "-")}</bdi></td>
+        <td><span class="status-pill ${sku.isActive ? "status-ok" : "status-muted"}">${escapeHtml(stockSystemValueLabel(sku.isActive ? "Active" : "Inactive", "status"))}</span></td>
         ${canWrite ? `<td><button class="button secondary table-action" type="button" data-edit-sku="${escapeHtml(sku.id)}">${escapeHtml(foundationT("app.catalogEdit"))}</button><button class="button secondary table-action" type="button" data-toggle-sku="${escapeHtml(sku.id)}">${escapeHtml(uiText(sku.isActive ? "Deactivate" : "Reactivate"))}</button></td>` : ""}</tr>`;
   const renderSkuTable = (skus) => `
     <div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("app.inline.power"))}</th><th>${escapeHtml(foundationT("app.inline.color"))}</th><th>${escapeHtml(foundationT("app.inline.size"))}</th><th>${escapeHtml(foundationT("app.inline.barcode"))}</th><th>${escapeHtml(foundationT("payments.status"))}</th>${canWrite ? `<th>${escapeHtml(foundationT("payments.actions"))}</th>` : ""}</tr></thead><tbody>${skus.map(renderSkuRow).join("")}</tbody></table></div>`;
@@ -3386,7 +3571,7 @@ function renderSkuSection(product, canWrite) {
           <div class="field"><label for="sku-power-sign">${escapeHtml(foundationT("app.inline.powerSign"))}</label><select id="sku-power-sign" class="select"><option value="">${escapeHtml(foundationT("app.inline.none"))}</option><option value="+">+</option><option value="-">-</option></select></div>
           <div class="field"><label for="sku-power-value">${escapeHtml(foundationT("app.inline.powerValue"))}</label><input id="sku-power-value" class="input" type="number" step="0.25" min="0"></div>
           <div class="field"><label for="sku-color">${escapeHtml(foundationT("app.inline.color"))}</label><input id="sku-color" class="input"></div>
-          <div class="field"><label for="sku-size">${escapeHtml(foundationT(product.productType === "Solution" ? "app.inline.size" : "app.inline.package"))}</label><input id="sku-size" class="input"${product.productType === "Solution" ? "" : ` placeholder="${escapeHtml(foundationT("app.inline.packageExample"))}"`}>${product.productType === "Solution" ? "" : `<div class="chip-list" aria-label="${escapeHtml(foundationT("app.inline.packageSuggestions"))}"><button class="chip" type="button" data-package-suggestion="Box">Box</button><button class="chip" type="button" data-package-suggestion="Vial">Vial</button><button class="chip" type="button" data-package-suggestion="Bottle">Bottle</button></div>`}</div>
+          <div class="field"><label for="sku-size">${escapeHtml(foundationT(product.productType === "Solution" ? "app.inline.size" : "app.inline.package"))}</label><input id="sku-size" class="input"${product.productType === "Solution" ? "" : ` placeholder="${escapeHtml(foundationT("app.inline.packageExample"))}"`}>${product.productType === "Solution" ? "" : `<div class="chip-list" aria-label="${escapeHtml(foundationT("app.inline.packageSuggestions"))}"><button class="chip" type="button" data-package-suggestion="Box">${escapeHtml(foundationT("app.inline.packageBox"))}</button><button class="chip" type="button" data-package-suggestion="Vial">${escapeHtml(foundationT("app.inline.packageVial"))}</button><button class="chip" type="button" data-package-suggestion="Bottle">${escapeHtml(foundationT("app.inline.packageBottle"))}</button></div>`}</div>
           <div class="field"><label for="sku-barcode">${escapeHtml(foundationT("app.inline.barcode"))}</label><input id="sku-barcode" class="input"></div>
           <label class="field checkbox-field"><span>${escapeHtml(foundationT("app.inline.skuSellable"))}</span><input id="sku-sellable" type="checkbox" checked></label>
         </div>
@@ -3451,8 +3636,8 @@ function wireSkuColorPagination(product, canWrite) {
   const groups = groupSkusByColor(product.skus);
   const renderSkuTable = (skus) => {
     const rows = skus.map((sku) => `
-      <tr><td>${escapeHtml(sku.skuCode)}</td><td>${escapeHtml(formatPower(sku))}</td><td>${escapeHtml(sku.colorName || "-")}</td><td>${escapeHtml(sku.size || "-")}</td><td>${escapeHtml(sku.barcode || "-")}</td>
-      <td><span class="status-pill ${sku.isActive ? "status-ok" : "status-muted"}">${escapeHtml(uiText(sku.isActive ? "Active" : "Inactive"))}</span></td>
+      <tr><td><bdi dir="ltr">${escapeHtml(sku.skuCode)}</bdi></td><td><bdi dir="ltr">${escapeHtml(formatPower(sku))}</bdi></td><td dir="auto">${escapeHtml(sku.colorName || "-")}</td><td dir="auto">${escapeHtml(sku.size || "-")}</td><td><bdi dir="auto">${escapeHtml(sku.barcode || "-")}</bdi></td>
+      <td><span class="status-pill ${sku.isActive ? "status-ok" : "status-muted"}">${escapeHtml(stockSystemValueLabel(sku.isActive ? "Active" : "Inactive", "status"))}</span></td>
       ${canWrite ? `<td><button class="button secondary table-action" type="button" data-edit-sku="${escapeHtml(sku.id)}">${escapeHtml(foundationT("app.catalogEdit"))}</button><button class="button secondary table-action" type="button" data-toggle-sku="${escapeHtml(sku.id)}">${escapeHtml(uiText(sku.isActive ? "Deactivate" : "Reactivate"))}</button></td>` : ""}</tr>`).join("");
     return `<div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("app.inline.power"))}</th><th>${escapeHtml(foundationT("app.inline.color"))}</th><th>${escapeHtml(foundationT("app.inline.size"))}</th><th>${escapeHtml(foundationT("app.inline.barcode"))}</th><th>${escapeHtml(foundationT("payments.status"))}</th>${canWrite ? `<th>${escapeHtml(foundationT("payments.actions"))}</th>` : ""}</tr></thead><tbody>${rows}</tbody></table></div>`;
   };
@@ -3475,6 +3660,7 @@ function wireSkuColorPagination(product, canWrite) {
     const next = groups[Math.max(0, Math.min(groups.length - 1, current + Number(button.dataset.skuColorStep)))];
     if (next) update(next.key);
   }));
+  if (canWrite) wireSkuRowActions(product);
 }
 
 function wireSkuRowActions(product) {
@@ -3630,7 +3816,7 @@ function validateSkuForm(product) {
       return `The package quantity must match this product's ${product.piecesPerPack} pieces per pack.`;
     }
     if (generateSkuPreview(product, readSkuForm()).length > 100) {
-      return "The generated SKU exceeds 100 characters. Shorten the color or package name.";
+      return foundationT("app.message.generatedSkuTooLong");
     }
   }
   if (productType === "Solution" && !size) {
@@ -3993,7 +4179,7 @@ function renderInventory() {
   const canWrite = isSystemAdminRole(auth?.user.role);
   const canInspectQuarantine = isSystemAdminRole(auth?.user.role);
   document.getElementById("view").innerHTML = `
-    <section class="catalog-hero">
+    <section class="catalog-hero stock-inventory-hero">
       <div>
         <p class="eyebrow">${escapeHtml(foundationT("navigation.inventory"))}</p>
         <h2>${escapeHtml(foundationT("app.inventoryHero"))}</h2>
@@ -4006,8 +4192,18 @@ function renderInventory() {
       </div>
     </section>
 
-    <section class="catalog-layout">
-      <aside class="catalog-side">
+    ${workspaceShortcuts([
+      { target: "inventory-filters-locations", label: "shortcuts.filtersAndLocations" },
+      { target: "inventory-product-totals-section", label: "app.inventoryProductTotals" },
+      { target: "inventory-balances-section", label: "app.inventoryStockBalances" },
+      { target: "inventory-replenishment-section", label: "shortcuts.replenishment" },
+      { target: "inventory-expired-batches-section", label: "app.inventoryExpiredBatches" },
+      { target: "inventory-batches-section", label: "app.inventoryBatches" },
+      { target: "inventory-transactions-section", label: "app.inventoryTransactions" }
+    ])}
+
+    <section class="catalog-layout stock-inventory-layout">
+      <aside class="catalog-side" id="inventory-filters-locations">
         <section class="band compact-band">
           <div class="section-head"><h2>${escapeHtml(foundationT("app.catalogFilters"))}</h2><button id="inventory-refresh" class="button secondary" type="button">${escapeHtml(foundationT("common.refresh"))}</button></div>
           <div class="field"><label for="inventory-location">${escapeHtml(foundationT("app.inventoryLocation"))}</label><select id="inventory-location" class="select"><option value="">${escapeHtml(foundationT("app.inventoryAllAvailable"))}</option></select></div>
@@ -4027,15 +4223,15 @@ function renderInventory() {
       </aside>
 
       <section class="catalog-main">
-        <section class="band">
+        <section class="band" id="inventory-product-totals-section">
           <div class="section-head"><h2>${escapeHtml(foundationT("app.inventoryProductTotals"))}</h2><span id="inventory-product-total-count" class="muted-text">${escapeHtml(foundationT("common.loading"))}</span></div>
           <div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("app.product"))}</th><th>${escapeHtml(foundationT("app.inventorySkuCount"))}</th><th>${escapeHtml(foundationT("app.inventoryTotalPacks"))}</th><th>${escapeHtml(foundationT("app.inventoryTotalPieces"))}</th><th>${escapeHtml(foundationT("app.inventoryBreakdown"))}</th></tr></thead><tbody id="inventory-product-totals"><tr><td colspan="5">${escapeHtml(foundationT("app.inventoryLoadingTotals"))}</td></tr></tbody></table></div>
         </section>
-        <section class="band">
+        <section class="band" id="inventory-balances-section">
           <div class="section-head"><h2>${escapeHtml(foundationT("app.inventoryStockBalances"))}</h2><span id="inventory-balance-count" class="muted-text">${escapeHtml(foundationT("common.loading"))}</span></div>
           <div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("app.inventoryLocation"))}</th><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("payments.available"))}</th><th>${escapeHtml(foundationT("app.inline.reserved"))}</th><th>${escapeHtml(foundationT("app.inline.meantToBe"))}</th><th>${escapeHtml(foundationT("app.inline.needed"))}</th><th>${escapeHtml(foundationT("payments.status"))}</th><th>${escapeHtml(foundationT("payments.updated"))}</th>${canWrite ? `<th>${escapeHtml(foundationT("payments.actions"))}</th>` : ""}</tr></thead><tbody id="inventory-balances"><tr><td colspan="${canWrite ? 9 : 8}">${escapeHtml(foundationT("app.inline.loadingStock"))}</td></tr></tbody></table></div>
         </section>
-        <section class="band">
+        <section class="band" id="inventory-replenishment-section">
           <div class="section-head">
             <div><h2>${escapeHtml(foundationT("app.inventoryDailyReplenishment"))}</h2><p>${escapeHtml(foundationT("app.inventoryReplenishmentHelp"))}</p></div>
             <div class="inline-actions">
@@ -4045,7 +4241,7 @@ function renderInventory() {
           </div>
           <div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("app.inline.destination"))}</th><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("payments.available"))}</th><th>${escapeHtml(foundationT("app.inline.incoming"))}</th><th>${escapeHtml(foundationT("app.inline.meantToBe"))}</th><th>${escapeHtml(foundationT("app.inline.needed"))}</th><th>${escapeHtml(foundationT("app.inline.mainAvailable"))}</th></tr></thead><tbody id="inventory-replenishment"><tr><td colspan="7">${escapeHtml(foundationT("app.inline.loadingReplenishment"))}</td></tr></tbody></table></div>
         </section>
-        <section class="band">
+        <section class="band" id="inventory-expired-batches-section">
           <div class="section-head">
             <div><h2>${escapeHtml(foundationT("app.inventoryExpiredBatches"))}</h2><p>${escapeHtml(foundationT("app.inventoryExpiredHelp"))}</p></div>
             <span id="inventory-blocked-count" class="muted-text">${escapeHtml(foundationT("common.loading"))}</span>
@@ -4053,11 +4249,11 @@ function renderInventory() {
           <div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("app.inventoryLocation"))}</th><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("app.lot"))}</th><th>${escapeHtml(foundationT("reports.sortQuantity"))}</th><th>${escapeHtml(foundationT("app.catalogExpiry"))}</th><th>${escapeHtml(foundationT("payments.reason"))}</th></tr></thead><tbody id="inventory-blocked-batches"><tr><td colspan="6">${escapeHtml(foundationT("app.inline.loadingExpiredBatches"))}</td></tr></tbody></table></div>
         </section>
         <section class="catalog-detail-grid">
-          <section class="band">
+          <section class="band" id="inventory-batches-section">
             <div class="section-head"><h2>${escapeHtml(foundationT("app.inventoryBatches"))}</h2><span id="inventory-batch-count" class="muted-text">${escapeHtml(foundationT("common.loading"))}</span></div>
             <div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("app.lot"))}</th><th>${escapeHtml(foundationT("app.inventoryLocation"))}</th><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("reports.sortQuantity"))}</th><th>${escapeHtml(foundationT("app.inline.expiryDate"))}</th><th>${escapeHtml(foundationT("payments.notes"))}</th>${canInspectQuarantine ? `<th>${escapeHtml(foundationT("payments.actions"))}</th>` : ""}</tr></thead><tbody id="inventory-batches"><tr><td colspan="${canInspectQuarantine ? 7 : 6}">${escapeHtml(foundationT("app.inline.loadingBatches"))}</td></tr></tbody></table></div>
           </section>
-          <section class="band">
+          <section class="band" id="inventory-transactions-section">
             <div class="section-head"><h2>${escapeHtml(foundationT("app.inventoryTransactions"))}</h2><span id="inventory-transaction-count" class="muted-text">${escapeHtml(foundationT("common.loading"))}</span></div>
             <div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("payments.type"))}</th><th>${escapeHtml(foundationT("app.inventoryLocation"))}</th><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("app.inline.change"))}</th><th>${escapeHtml(foundationT("app.created"))}</th></tr></thead><tbody id="inventory-transactions"><tr><td colspan="5">${escapeHtml(foundationT("app.inline.loadingTransactions"))}</td></tr></tbody></table></div>
           </section>
@@ -4065,6 +4261,7 @@ function renderInventory() {
       </section>
     </section>`;
 
+  wireWorkspaceShortcuts();
   document.getElementById("inventory-refresh").addEventListener("click", refreshInventoryWorkspace);
   document.getElementById("inventory-location").addEventListener("change", () => {
     selectedInventoryLocationId = document.getElementById("inventory-location").value;
@@ -4178,7 +4375,7 @@ async function loadInventoryLocations() {
     select.disabled = Boolean(getAuth()?.user.locationId);
     list.innerHTML = inventoryLocations.length === 0
       ? `<span class="muted-text">${escapeHtml(foundationT("app.inventoryNoLocations"))}</span>`
-      : inventoryLocations.map((location) => `<button class="reference-item" type="button" data-location-id="${escapeHtml(location.id)}"><strong>${escapeHtml(location.name)}</strong><span>${escapeHtml(systemValueLabel(location.locationType))} ${escapeHtml(systemValueLabel(location.isActive ? "Active" : "Inactive"))}</span></button>`).join("");
+      : inventoryLocations.map((location) => `<button class="reference-item" type="button" data-location-id="${escapeHtml(location.id)}"><strong dir="auto">${escapeHtml(location.name)}</strong><span>${escapeHtml(stockSystemValueLabel(location.locationType, "locationType"))} ${escapeHtml(stockSystemValueLabel(location.isActive ? "Active" : "Inactive", "status"))}</span></button>`).join("");
     list.querySelectorAll("[data-location-id]").forEach((button) => button.addEventListener("click", () => {
       selectedInventoryLocationId = (button.dataset.locationId || "").trim();
       select.value = selectedInventoryLocationId;
@@ -4413,7 +4610,7 @@ async function loadInventoryProductTotals(generation = inventoryRefreshGeneratio
         const products = Array.isArray(row.products) ? row.products : [];
         return `
         <tr class="product-total-row">
-          <td><strong>${escapeHtml(row.categoryName || row.productName || shortId(row.categoryId || row.productId, row.categoryId ? "CAT" : "PRD"))}</strong><span class="muted-cell">${escapeHtml(foundationT((row.productCount ?? products.length) === 1 ? "app.count.product" : "app.count.products", { count: row.productCount ?? products.length }))}</span></td>
+          <td><strong>${escapeHtml(row.categoryName || row.productName || foundationT(row.categoryId ? "stock.values.unknownCategory" : "stock.values.unknownProduct"))}</strong><span class="muted-cell">${escapeHtml(foundationT((row.productCount ?? products.length) === 1 ? "app.count.product" : "app.count.products", { count: row.productCount ?? products.length }))}</span></td>
           <td>${escapeHtml(row.skuCount)}</td>
           <td>${escapeHtml(row.totalPacks)}</td>
           <td>${row.totalPieces == null ? "-" : escapeHtml(row.totalPieces)}</td>
@@ -4445,7 +4642,7 @@ function renderCategoryProductTotals(products) {
               : null;
             return `
             <tr>
-              <td><strong>${escapeHtml(product.productName || shortId(product.productId, "PRD"))}</strong></td>
+          <td><strong>${escapeHtml(product.productName || foundationT("stock.values.unknownProduct"))}</strong></td>
               <td>${escapeHtml(rate?.openedExpiryDuration || rate?.sealedExpiryDuration || "Not set")}</td>
               <td>${escapeHtml(rate?.openedExpiryRate || "Not set")}</td>
               <td>${escapeHtml(product.skuCount)}</td>
@@ -4507,8 +4704,8 @@ async function loadInventoryBalances(generation = inventoryRefreshGeneration) {
       ? `<tr><td colspan="${canWrite ? 9 : 8}">${escapeHtml(foundationT("app.inventoryNoBalances"))}</td></tr>`
       : result.items.map((balance) => `
         <tr>
-          <td>${escapeHtml(balance.locationName)}</td>
-          <td><strong class="sku-code">${escapeHtml(balance.skuCode || uiText("Unknown SKU"))}</strong>${skuStatusBadge(balance.skuIsActive)}<span class="muted-cell">${escapeHtml(balance.productName || shortId(balance.skuId, "SKU"))}</span></td>
+          <td dir="auto">${escapeHtml(balance.locationName)}</td>
+          <td><strong class="sku-code">${escapeHtml(balance.skuCode || foundationT("supply.unknownSKU"))}</strong>${skuStatusBadge(balance.skuIsActive)}<span class="muted-cell" dir="auto">${escapeHtml(balance.productName || foundationT("stock.values.unknownProduct"))}</span></td>
           <td>${quantityStack(balance.availablePacks, balance.availablePieces, balance.locationType)}</td>
           <td>${quantityStack(balance.reservedInWarehousePacks + balance.reservedWithRepPacks, addNullable(balance.reservedInWarehousePieces, balance.reservedWithRepPieces), balance.locationType)}</td>
           <td>${quantityStack(balance.targetPacks, balance.targetPieces, balance.locationType)}</td>
@@ -4546,8 +4743,8 @@ async function loadInventoryReplenishment(generation = inventoryRefreshGeneratio
       ? `<tr><td colspan="7">${escapeHtml(foundationT("app.inventoryNoTargets"))}</td></tr>`
       : rows.map((row) => `
         <tr>
-          <td>${escapeHtml(row.destinationLocationName)}</td>
-          <td><strong class="sku-code">${escapeHtml(row.skuCode || uiText("Unknown SKU"))}</strong><span class="muted-cell">${escapeHtml(row.productName || shortId(row.skuId, "SKU"))}</span></td>
+          <td dir="auto">${escapeHtml(row.destinationLocationName)}</td>
+          <td><strong class="sku-code">${escapeHtml(row.skuCode || foundationT("supply.unknownSKU"))}</strong><span class="muted-cell" dir="auto">${escapeHtml(row.productName || foundationT("stock.values.unknownProduct"))}</span></td>
           <td>${quantityStack(row.availablePacks, row.availablePieces, row.destinationLocationType)}</td>
           <td>${quantityStack(row.incomingPacks, row.incomingPieces, row.destinationLocationType)}</td>
           <td>${quantityStack(row.targetPacks, row.targetPieces, row.destinationLocationType)}</td>
@@ -4576,12 +4773,12 @@ async function loadInventoryBatches(generation = inventoryRefreshGeneration) {
       ? `<tr><td colspan="${isSystemAdminRole(getAuth()?.user.role) ? 7 : 6}">${escapeHtml(foundationT("app.inventoryNoBatches"))}</td></tr>`
       : result.items.map((batch) => `
         <tr>
-          <td>${escapeHtml(batch.lotNumber || "-")}</td>
-          <td>${escapeHtml(batch.locationName)}</td>
-          <td><strong class="sku-code">${escapeHtml(batch.skuCode || uiText("Unknown SKU"))}</strong>${skuStatusBadge(batch.skuIsActive)}<span class="muted-cell">${escapeHtml(batch.productName || shortId(batch.skuId, "SKU"))}</span></td>
+          <td><bdi dir="auto">${escapeHtml(batch.lotNumber || "-")}</bdi></td>
+          <td dir="auto">${escapeHtml(batch.locationName)}</td>
+          <td><strong class="sku-code">${escapeHtml(batch.skuCode || foundationT("supply.unknownSKU"))}</strong>${skuStatusBadge(batch.skuIsActive)}<span class="muted-cell" dir="auto">${escapeHtml(batch.productName || foundationT("stock.values.unknownProduct"))}</span></td>
           <td>${batch.displayQuantity ? `<strong>${escapeHtml(batch.displayQuantity)}</strong>` : quantityStack(batch.packQuantity, batch.pieceQuantity, batch.locationType)}</td>
           <td>${expiryBadge(batch.expiryDate)}</td>
-          <td>${batch.isQuarantined ? `<span class="status-pill status-warn">${escapeHtml(foundationT("app.inline.quarantined"))}</span>` : ""}${escapeHtml(batch.notes || "-")}</td>
+          <td>${batch.isQuarantined ? `<span class="status-pill status-warn">${escapeHtml(foundationT("app.inline.quarantined"))}</span>` : ""}<span dir="auto">${escapeHtml(batch.notes || "-")}</span></td>
           ${isSystemAdminRole(getAuth()?.user.role) ? `<td>${batch.isQuarantined && batch.packQuantity > 0 ? `<button class="button secondary table-action" type="button" data-quarantine-action="release" data-batch-id="${escapeHtml(batch.id)}" data-batch-quantity="${escapeHtml(batch.packQuantity)}">${escapeHtml(foundationT("app.inline.releaseQuarantine"))}</button> <button class="button secondary table-action" type="button" data-quarantine-action="write-off" data-batch-id="${escapeHtml(batch.id)}" data-batch-quantity="${escapeHtml(batch.packQuantity)}">${escapeHtml(foundationT("app.inline.writeOffQuarantine"))}</button>` : "-"}</td>` : ""}
         </tr>`).join("");
     tbody.querySelectorAll("[data-quarantine-action]").forEach((button) => button.addEventListener("click", () => actOnQuarantinedBatch(button)));
@@ -4632,12 +4829,12 @@ async function loadTransferBlockedBatches(generation = inventoryRefreshGeneratio
       ? `<tr><td colspan="6">${escapeHtml(foundationT("app.inventoryNoExpired"))}</td></tr>`
       : rows.map((batch) => `
         <tr>
-          <td>${escapeHtml(batch.locationName)}</td>
-          <td><strong class="sku-code">${escapeHtml(batch.skuCode || uiText("Unknown SKU"))}</strong><span class="muted-cell">${escapeHtml(batch.productName || shortId(batch.skuId, "SKU"))}</span></td>
-          <td>${escapeHtml(batch.lotNumber || "-")}</td>
+          <td dir="auto">${escapeHtml(batch.locationName)}</td>
+          <td><strong class="sku-code">${escapeHtml(batch.skuCode || foundationT("supply.unknownSKU"))}</strong><span class="muted-cell" dir="auto">${escapeHtml(batch.productName || foundationT("stock.values.unknownProduct"))}</span></td>
+          <td><bdi dir="auto">${escapeHtml(batch.lotNumber || "-")}</bdi></td>
           <td>${batch.displayQuantity ? `<strong>${escapeHtml(batch.displayQuantity)}</strong>` : quantityStack(batch.packQuantity, batch.pieceQuantity, batch.locationType)}</td>
           <td>${expiryBadge(batch.expiryDate)}</td>
-          <td><span class="status-pill status-warn">${escapeHtml(uiText(batch.reason || "Blocked"))}</span></td>
+          <td><span class="status-pill status-warn">${escapeHtml(stockSystemValueLabel(batch.reason || "Expired", "reason"))}</span></td>
         </tr>`).join("");
     renderInventoryPager(tbody, "blocked", result, loadTransferBlockedBatches);
   } catch (exception) {
@@ -4660,9 +4857,9 @@ async function loadInventoryTransactions(generation = inventoryRefreshGeneration
       ? `<tr><td colspan="5">${escapeHtml(foundationT("app.inventoryNoTransactions"))}</td></tr>`
       : result.items.map((transaction) => `
         <tr>
-          <td>${escapeHtml(systemValueLabel(transaction.transactionType))}</td>
-          <td>${escapeHtml(transaction.locationName)}</td>
-          <td><strong class="sku-code">${escapeHtml(transaction.skuCode || foundationT("supply.unknownSKU"))}</strong>${skuStatusBadge(transaction.skuIsActive)}<span class="muted-cell">${escapeHtml(transaction.productName || shortId(transaction.skuId, "SKU"))}</span></td>
+          <td>${escapeHtml(stockSystemValueLabel(transaction.transactionType, "transaction"))}</td>
+          <td dir="auto">${escapeHtml(transaction.locationName)}</td>
+          <td><strong class="sku-code">${escapeHtml(transaction.skuCode || foundationT("supply.unknownSKU"))}</strong>${skuStatusBadge(transaction.skuIsActive)}<span class="muted-cell" dir="auto">${escapeHtml(transaction.productName || foundationT("stock.values.unknownProduct"))}</span></td>
           <td>${transactionQuantityChange(transaction)}</td>
           <td>${escapeHtml(formatDateTime(transaction.createdAt))}</td>
         </tr>`).join("");
@@ -4840,7 +5037,7 @@ async function renderCrm() {
   sessionStorage.removeItem("lensee.crm.selectedMerchantId");
   selectedMerchantId = null;
   document.getElementById("view").innerHTML = `
-    <section class="catalog-hero">
+    <section class="catalog-hero company-crm-hero">
       <div>
         <p class="eyebrow">${escapeHtml(foundationT("routes.crm.title"))}</p>
         <h2>${escapeHtml(foundationT("app.inline.merchantRecords"))}</h2>
@@ -4852,7 +5049,7 @@ async function renderCrm() {
         ${scenarioCard("Operations link", foundationT("app.inline.sharedAcrossWorkflows"), "status-muted")}
       </div>
     </section>
-    <section class="band">
+    <section class="band company-crm-band">
       <div class="section-head">
         <div>
           <h2>${escapeHtml(foundationT("app.inline.merchants"))}</h2>
@@ -4900,8 +5097,8 @@ async function loadMerchants(search = "") {
         <td>${escapeHtml(merchant.businessName)}</td>
         <td>${escapeHtml(merchant.contactPersonName)}</td>
         <td>${escapeHtml((merchant.phoneNumbers || []).join(", ") || "-")}</td>
-        <td>${escapeHtml(systemValueLabel(merchant.businessType))}</td>
-        <td><span class="status-pill ${merchant.status === "Active" ? "status-ok" : "status-muted"}">${escapeHtml(systemValueLabel(merchant.status))}</span></td>
+        <td>${escapeHtml(crmValueLabel(merchant.businessType))}</td>
+        <td><span class="status-pill ${merchant.status === "Active" ? "status-ok" : "status-muted"}">${escapeHtml(crmValueLabel(merchant.status))}</span></td>
         <td>
           <button class="button secondary table-action" type="button" data-view-merchant="${escapeHtml(merchant.id)}">${escapeHtml(foundationT("app.inline.detail"))}</button>
           <button class="button secondary table-action" type="button" data-print-report="merchant-statement" data-print-id="${escapeHtml(merchant.id)}" data-print-code="${escapeHtml(merchant.businessName)}">${escapeHtml(foundationT("payments.print"))}</button>
@@ -5042,7 +5239,7 @@ async function showMerchantDetail(merchantId, existingDetail = null) {
     panel.innerHTML = `
       <div class="section-head tight-head">
         <div><h3>${escapeHtml(merchant.businessName)}</h3><p>${escapeHtml(merchant.contactPersonName)} ${merchant.phoneNumbers?.length ? `- ${escapeHtml(merchant.phoneNumbers.join(", "))}` : ""}</p></div>
-        <span class="status-pill ${merchant.status === "Active" ? "status-ok" : "status-muted"}">${escapeHtml(systemValueLabel(merchant.status))}</span>
+        <span class="status-pill ${merchant.status === "Active" ? "status-ok" : "status-muted"}">${escapeHtml(crmValueLabel(merchant.status))}</span>
       </div>
       ${merchant.notes ? `<p class="muted-text"><strong>${escapeHtml(foundationT("common.notes"))}:</strong> ${escapeHtml(merchant.notes)}</p>` : ""}
       <div class="operation-detail-grid">
@@ -5056,7 +5253,7 @@ async function showMerchantDetail(merchantId, existingDetail = null) {
         : operations.map((operation) => `<tr>
             <td><strong>${escapeHtml(operation.operationNumber)}</strong></td>
             <td>${escapeHtml(operationTypeLabel(operation.operationType))}</td>
-            <td><span class="status-pill ${operationStatusClass(operation.status)}">${escapeHtml(systemValueLabel(operation.status))}</span>${operation.financialClosureStatus === "FinanciallyClosed" ? `<div><span class="status-pill status-ok">${escapeHtml(foundationT("payments.financiallyClosed"))}</span></div>` : ""}</td>
+            <td><span class="status-pill ${operationStatusClass(operation.status)}">${escapeHtml(operationStatusLabel(operation.status))}</span>${operation.financialClosureStatus === "FinanciallyClosed" ? `<div><span class="status-pill status-ok">${escapeHtml(foundationT("payments.financiallyClosed"))}</span></div>` : ""}</td>
             <td>${escapeHtml(movementMethodLabel(operation.paymentMethod))}</td>
             <td>${escapeHtml(operation.quantity || 0)}</td>
             <td>${escapeHtml(operation.bonusQuantity || 0)}</td>
@@ -5137,14 +5334,14 @@ async function renderOperations() {
     ${pageIntro({
       eyebrow: "Operations",
       title: "Operations control",
-      body: "Create the operational draft on the rail, resolve stock lines in the workspace, then move the queue through confirmation and fulfillment.",
+      body: "Create or revise an operation, resolve its stock lines, then track it through confirmation and fulfillment.",
       metrics: `
         ${scenarioCard("Workflow rail", canWrite ? "Create and revise" : "Read only", canWrite ? "status-ok" : "status-muted")}
         ${scenarioCard("Active queue", "Loading", "status-muted", "operation-count")}
         ${scenarioCard("Scope", auth?.user.locationId ? "Assigned location access" : "Cross-location access", "status-muted")}
       `
     })}
-    <section class="operations-workspace">
+    <section class="operations-workspace operations-polish">
         ${["Admin", "ERPAdmin"].includes(auth?.user?.role) ? `
           <section class="band operations-settings" aria-labelledby="cod-charge-settings-title">
             <div class="section-head tight-head"><div><h2 id="cod-charge-settings-title">${escapeHtml(foundationT("app.inline.codChargeSettings"))}</h2><p class="muted-text">${escapeHtml(foundationT("app.inline.codChargeSettingsHelp"))}</p></div></div>
@@ -6375,7 +6572,7 @@ function applyOperationEditorMode() {
   if (operationsUiState.mode === "edit") {
     title.textContent = foundationT("app.message.editDraft");
     hint.textContent = document.getElementById("operation-form")?.dataset.shopifyDraft === "true"
-      ? "Shopify commercial data is read-only. Select the required batch and expiry, then fulfill the draft."
+      ? foundationT("operations.edit.shopifyDraftReadonly")
       : "Update the existing draft without changing its operation type.";
     mode.textContent = foundationT("app.message.draftEdit");
     submit.textContent = foundationT("app.message.saveDraftChanges");
@@ -7151,8 +7348,8 @@ function validateOperationForm(type, lines) {
   }
   if (operationRequiresPacks(type) && lines.some((line) => line.entryMode === "Pieces")) {
     return type === "WarehouseTransfer"
-      ? "Transfers involving the Main Warehouse use Packs only. Edit the highlighted line."
-      : `${type} uses Packs only. Edit the highlighted line.`;
+      ? foundationT("operations.validation.transferPacksOnly")
+      : foundationT("operations.validation.packsOnly", { type: operationTypeLabel(type) });
   }
   if (lines.some((line) => !line.stockOptionSelected || !line.lotNumber || !line.expiryDate)) {
     return foundationT("app.message.selectBatchExpiryEveryOperationLine");
@@ -7192,7 +7389,7 @@ function validateOperationForm(type, lines) {
   const paymentMethod = document.getElementById("op-payment")?.value;
   if (["WholesaleSale", "RetailSale"].includes(type)) {
     if (lines.some((line) => line.unitPrice < 0 || !Number.isFinite(line.unitPrice))) {
-      return "Sale and offer prices cannot be negative; zero is allowed for free or discounted items.";
+      return foundationT("operations.validation.salePricesNonNegative");
     }
   }
   const hasMerchant = Boolean(document.getElementById("op-merchant")?.value);
@@ -7240,12 +7437,20 @@ function renderOperationActions(operation, canWrite) {
         "submit-approval": "app.inline.submitReturnApproval",
         approve: "app.inline.approveReturn",
         reject: "app.inline.rejectReturn",
-        confirm: operation.operationType === "Return" ? "app.inline.confirmReturn" : null,
-        cancel: operation.operationType === "Return" ? "app.inline.cancelReturn" : null
+        confirm: operation.operationType === "Return" ? "app.inline.confirmReturn" : "common.confirm",
+        cancel: operation.operationType === "Return" ? "app.inline.cancelReturn" : "common.cancel",
+        ship: "operations.action.ship",
+        receive: "operations.action.receive",
+        complete: "operations.action.complete"
       }[action];
       const actionLabel = actionKey ? foundationT(actionKey) : action === "dispatch" ? foundationT("app.inline.dispatch") : action === "delivered" ? foundationT("app.inline.delivered") : action === "failed-delivery" ? foundationT("app.inline.failedDelivery") : systemValueLabel(action);
       const shopifyDispatchGate = action === "ship" && operation.salesChannel === "Shopify" && item.disabledExplanation;
-      const disabledExplanation = shopifyDispatchGate ? foundationT("shopify.dispatchBlocked") : item.disabledExplanation;
+      const rawDisabledExplanation = item.disabledExplanation ? uiText(item.disabledExplanation) : "";
+      const disabledExplanation = shopifyDispatchGate
+        ? foundationT("shopify.dispatchBlocked")
+        : (getFoundationLanguage() === "ar" && rawDisabledExplanation === item.disabledExplanation
+          ? foundationT("operations.actionUnavailable")
+          : rawDisabledExplanation);
       const disabled = disabledExplanation ? " disabled" : "";
       const helpId = disabledExplanation ? `op-action-help-${operation.id}-${action}` : "";
       const title = disabledExplanation ? ` title="${escapeHtml(disabledExplanation)}" aria-describedby="${escapeHtml(helpId)}"` : "";
@@ -7354,8 +7559,8 @@ function renderOperationDetail(detail, returnEntitlement = null, returnSourceAll
         <li>${escapeHtml(foundationT("app.inline.returnEntitlement"))}<strong>${returnEntitlement ? `${escapeHtml(operationStatusLabel(returnEntitlement.status))} · ${escapeHtml(formatMoney(returnEntitlement.remainingAmount || 0))} ${escapeHtml(foundationT("app.inline.remaining"))}` : escapeHtml(foundationT("app.inline.entitlementStatusUnavailable"))}</strong></li></ol>
       </section>` : ""}
     ${renderReturnApprovalPanel(detail)}
-    ${detail.notes ? `<p class="muted-text">${escapeHtml(detail.notes)}</p>` : ""}
-    ${detail.correctionReason ? `<p class="muted-text"><strong>${escapeHtml(foundationT("operations.correctionReason"))}:</strong> ${escapeHtml(detail.correctionReason)}</p>` : ""}
+    ${detail.notes ? `<section class="operation-detail-notes"><h3>${escapeHtml(foundationT("payments.notes"))}</h3><p>${escapeHtml(detail.notes)}</p></section>` : ""}
+    ${detail.correctionReason ? `<p class="operation-detail-correction"><strong>${escapeHtml(foundationT("operations.correctionReason"))}:</strong> ${escapeHtml(detail.correctionReason)}</p>` : ""}
     <div class="table-wrap compact-table"><table><thead><tr><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("app.product"))}</th><th>${escapeHtml(foundationT("app.inline.shopifyLine"))}</th><th>${escapeHtml(foundationT("app.wearCycle"))}</th><th>${escapeHtml(foundationT("app.inline.side"))}</th><th>${escapeHtml(foundationT("reports.sortQuantity"))}</th><th>${escapeHtml(foundationT("app.inline.returnDisposition"))}</th><th>${escapeHtml(foundationT("app.inline.normalReturnQuantity"))}</th><th>${escapeHtml(foundationT("app.inline.exceptionReturnQuantity"))}</th><th>${escapeHtml(foundationT("app.inline.valueSplit"))}</th><th>${escapeHtml(foundationT("app.inline.lineType"))}</th><th>${escapeHtml(foundationT("supply.unitPrice"))}</th><th>${escapeHtml(foundationT("payments.total"))}</th><th>${escapeHtml(foundationT("app.lot"))}</th><th>${escapeHtml(foundationT("app.batchExpiry"))}</th><th>${escapeHtml(foundationT("payments.notes"))}</th></tr></thead><tbody>${lines.length === 0
       ? `<tr><td colspan="16">${escapeHtml(foundationT("app.inline.noLines"))}</td></tr>`
       : lines.map((line) => `<tr>
@@ -7386,7 +7591,7 @@ function renderOperationDetail(detail, returnEntitlement = null, returnSourceAll
         </tr>`).join("")}</tbody></table></div>
     <div class="operation-version-list">${versions.length === 0
       ? `<span class="muted-text">${escapeHtml(foundationT("app.inline.noVersions"))}</span>`
-      : versions.map((version) => `<span class="status-pill status-muted">v${escapeHtml(version.versionNumber)} ${escapeHtml(version.reason)} - ${escapeHtml(formatDateTime(version.editedAt))} - ${escapeHtml(version.editedByName || "-")}</span>`).join("")}</div>`;
+      : versions.map((version) => `<span class="status-pill status-muted">v${escapeHtml(version.versionNumber)} ${escapeHtml(version.reason === "Draft update" ? foundationT("operations.version.draftUpdate") : version.reason)} - ${escapeHtml(formatDateTime(version.editedAt))} - ${escapeHtml(version.editedByName || "-")}</span>`).join("")}</div>`;
 }
 
 function renderShopifyPaymentFacts(detail) {
@@ -8733,8 +8938,8 @@ function movementMethodLabel(method) {
 }
 
 function operationTypeLabel(type) {
-  const keys = { WholesaleSale: "wholesaleSale", RetailSale: "retailSale", Return: "return", Change: "exchange", InventoryReceipt: "inventoryReceipt", WarehouseTransfer: "warehouseTransfer", WriteOff: "writeOff" };
-  return keys[type] ? paymentT(keys[type]) : systemValueLabel(type);
+  const keys = { WholesaleSale: "wholesaleSale", RetailSale: "retailSale", Return: "return", Change: "exchange", InventoryReceipt: "inventoryReceipt", WarehouseTransfer: "warehouseTransfer", Reserve: "reserve", WriteOff: "writeOff" };
+  return keys[type] ? paymentT(keys[type]) : (currentLanguage === "ar" ? foundationT("operations.type.unknown") : humanizeSystemName(type) || "-");
 }
 
 async function togglePaymentDetails(id, button) {
@@ -10029,6 +10234,8 @@ function paymentReference(record) {
 }
 
 function stocktakeReference(session, location = null) {
+  const referenceNumber = String(session?.referenceNumber || "").trim();
+  if (referenceNumber) return referenceNumber;
   const locationName = location?.name || inventoryLocations.find((item) => item.id === session?.locationId)?.name;
   const happenedAt = session?.sessionDate || session?.createdAt;
   const context = [locationName, happenedAt ? formatDateTime(happenedAt) : ""].filter(Boolean).join(" / ");
@@ -10952,7 +11159,7 @@ async function loadSupplyReport() {
     reportSupplyRows = rows;
     target.innerHTML = `<table><thead><tr><th>${escapeHtml(foundationT("supply.shipment"))}</th><th>${escapeHtml(foundationT("supply.supplier"))}</th><th>${escapeHtml(foundationT("payments.status"))}</th><th>${escapeHtml(foundationT("supply.qty"))}</th><th>${escapeHtml(foundationT("app.inline.landed"))}</th><th>${escapeHtml(foundationT("app.inline.receipt"))}</th></tr></thead><tbody>${rows.length === 0
       ? `<tr><td colspan="6">${escapeHtml(foundationT("app.inline.noSupplyShipments"))}</td></tr>`
-      : rows.map((row) => `<tr><td>${escapeHtml(row.shipmentNumber)}<span class="muted-cell">${escapeHtml(row.invoiceNumber || "-")}</span></td><td dir="auto">${escapeHtml(row.supplierName)}</td><td>${escapeHtml(supplyStatusLabel(row.status))}</td><td>${escapeHtml(row.quantity)}</td><td>${escapeHtml(formatMoney(row.landedTotal))}</td><td>${escapeHtml(row.inventoryReceiptOperationNumber || (row.inventoryReceiptOperationId ? shortId(row.inventoryReceiptOperationId, "OP") : "-"))}</td></tr>`).join("")}</tbody></table>${renderReportPager("supply", result, loadSupplyReport)}`;
+      : rows.map((row) => `<tr><td><bdi dir="ltr">${escapeHtml(row.shipmentNumber)}</bdi><span class="muted-cell"><bdi dir="auto">${escapeHtml(row.invoiceNumber || "-")}</bdi></span></td><td dir="auto">${escapeHtml(row.supplierName)}</td><td>${escapeHtml(supplyStatusLabel(row.status))}</td><td>${escapeHtml(row.quantity)}</td><td>${escapeHtml(formatMoney(row.landedTotal))}</td><td><bdi dir="ltr">${escapeHtml(row.inventoryReceiptOperationNumber || (row.inventoryReceiptOperationId ? shortId(row.inventoryReceiptOperationId, "OP") : "-"))}</bdi></td></tr>`).join("")}</tbody></table>${renderReportPager("supply", result, loadSupplyReport)}`;
   } catch (exception) {
     reportSupplyRows = [];
     target.textContent = getFriendlyWorkspaceError(exception);
@@ -11006,7 +11213,7 @@ function renderReportDownloadSelectors() {
   setupReportSearchPicker("cash-receipt", reportPaymentRows.filter((row) => row.paymentMethod === "CashHandToHand"), (row) => row.id, (row) => `${paymentReference(row)} / ${paymentWorkflowStatusLabel(row.status)} / ${formatMoney(row.totalAmount)}`);
   setupReportSearchPicker("supply-landed-cost", reportSupplyRows, (row) => row.id, (row) => `${row.shipmentNumber} / ${row.supplierName} / ${row.invoiceNumber || "-"} / ${formatMoney(row.landedTotal)}`);
   setupReportSearchPicker("merchant-statement", reportMerchantRows, (row) => row.merchantId || row.id, (row) => `${row.businessName}${row.balance == null ? "" : ` / ${formatMoney(row.balance)}`}`);
-  setupReportSearchPicker("stocktake-summary", reportStocktakeRows, (row) => row.id, (row) => `${stocktakeReference(row)} / ${systemValueLabel(row.status)}`);
+  setupReportSearchPicker("stocktake-summary", reportStocktakeRows, (row) => row.id, (row) => `${stocktakeReference(row)} / ${stockSystemValueLabel(row.status, "status")}`);
 }
 
 function setReportSelect(id, rows, valueSelector, labelSelector) {
@@ -11327,6 +11534,44 @@ function bindPrintReportButtons(root = document) {
   }));
 }
 
+function supplyHistorySummaryMarkup(summary) {
+  const raw = String(summary ?? "").trim();
+  if (!raw) return "-";
+  if (currentLanguage !== "ar") return `<span dir="auto">${escapeHtml(raw)}</span>`;
+
+  const exactTranslations = {
+    "Shipment ordered; financial details are managed in Finance.": "stock.values.supplySummary.ordered",
+    "Shipment arrival confirmed; stock remains pending physical receiving.": "stock.values.supplySummary.arrivalConfirmed"
+  };
+  const exactKey = exactTranslations[raw];
+  if (exactKey) return `<span dir="auto">${escapeHtml(foundationT(exactKey))}</span>`;
+
+  const seed = raw.match(/^Direct DB seed received (\d+) SKU\(s\)\.$/);
+  if (seed) return `<span dir="auto">${escapeHtml(foundationT("stock.values.supplySummary.seedReceived", { count: seed[1] }))}</span>`;
+
+  if (/^Supply payment .+ created as draft\.$/.test(raw)) {
+    return `<span dir="auto">${escapeHtml(foundationT("stock.values.supplySummary.paymentDraftCreated"))}</span>`;
+  }
+
+  if (/^Receiving count session .+ created\.$/.test(raw)) {
+    return `<span dir="auto">${escapeHtml(foundationT("stock.values.supplySummary.receivingSessionCreated"))}</span>`;
+  }
+
+  const physicalReceipt = raw.match(/^Physical receipt (.+) posted from receiving count .+\.$/);
+  if (physicalReceipt) {
+    const operation = `<bdi dir="ltr">${escapeHtml(physicalReceipt[1])}</bdi>`;
+    return `<span dir="auto">${foundationT("stock.values.supplySummary.physicalReceiptPosted", { operation })}</span>`;
+  }
+
+  const cancellation = raw.match(/^Draft shipment cancelled\. Reason: ([\s\S]*)$/);
+  if (cancellation) {
+    const reason = `<bdi dir="auto">${escapeHtml(cancellation[1])}</bdi>`;
+    return `<span dir="auto">${foundationT("stock.values.supplySummary.cancelled", { reason })}</span>`;
+  }
+
+  return `<span dir="auto">${escapeHtml(raw)}</span>`;
+}
+
 function supplyStatusLabel(status) {
   const labels = {
     Draft: foundationT("supply.draft"),
@@ -11335,7 +11580,7 @@ function supplyStatusLabel(status) {
     Received: foundationT("supply.received"),
     Cancelled: foundationT("supply.cancelled")
   };
-  return labels[status] || systemValueLabel(status);
+  return labels[status] || stockSystemValueLabel(status, "status");
 }
 
 async function hydrateSupplySkus() {
@@ -11379,11 +11624,16 @@ async function renderSupply() {
         ${scenarioCard(foundationT("supply.access"), canWrite ? foundationT("supply.admin") : foundationT("supply.readOnly"), canWrite ? "status-ok" : "status-muted")}
       `
     })}
-    <section class="supply-workspace">
+    ${workspaceShortcuts([
+      ...(canWrite ? [{ target: "supply-form-panel", label: "supply.newShipment" }] : []),
+      { target: "supply-shipments-section", label: "supply.shipments" },
+      { target: "supply-detail", label: "shortcuts.shipmentDetails" }
+    ])}
+    <section class="supply-workspace stock-supply-workspace">
       <main class="supply-main-pane">
         ${canWrite ? renderSupplyForm() : ""}
         <section class="supply-list-pane">
-        <section class="band compact-band">
+        <section class="band compact-band" id="supply-shipments-section">
           <div class="section-head tight-head">
             <div><h2>${foundationT("supply.shipments")}</h2><p class="muted-text">${foundationT("supply.searchHelp")}</p></div>
             <button id="supply-refresh" class="button secondary" type="button">${foundationT("supply.refresh")}</button>
@@ -11412,6 +11662,7 @@ async function renderSupply() {
       </main>
     </section>`;
 
+  wireWorkspaceShortcuts();
   document.getElementById("supply-refresh").addEventListener("click", loadSupplyShipments);
   document.getElementById("supply-search").addEventListener("input", debounce(() => { supplyListPage = 1; void loadSupplyShipments(); }, 250));
   document.getElementById("supply-status").addEventListener("change", () => { supplyListPage = 1; void loadSupplyShipments(); });
@@ -11513,6 +11764,10 @@ function addSupplyLine(line = {}, target = null) {
   row.innerHTML = `
     <input class="supply-line-sku" type="hidden" value="${escapeHtml(model.skuId)}">
     <div class="field op-line-finder"><label>${foundationT("supply.findSKU")}</label><input class="input supply-line-search" autocomplete="off" placeholder="${foundationT("supply.productColorPowerSKUCode")}"><div class="op-line-search-results" hidden></div></div>
+    <div class="field supply-line-attribute"><label>${escapeHtml(foundationT("app.product"))}</label><select class="select supply-line-product"><option value="">${escapeHtml(foundationT("app.inline.selectProduct"))}</option>${operationProductOptions.map((product) => `<option value="${escapeHtml(product.id)}">${escapeHtml(product.label)}</option>`).join("")}</select></div>
+    <div class="field supply-line-attribute"><label>${escapeHtml(foundationT("app.inline.power"))}</label><select class="select supply-line-power"><option value="">${escapeHtml(foundationT("app.inline.power"))}</option></select></div>
+    <div class="field supply-line-attribute"><label>${escapeHtml(foundationT("app.inline.color"))}</label><select class="select supply-line-color"><option value="">${escapeHtml(foundationT("app.inline.color"))}</option></select></div>
+    <div class="field supply-line-attribute"><label>${escapeHtml(foundationT("app.inline.package"))}</label><select class="select supply-line-size"><option value="">${escapeHtml(foundationT("app.inline.package"))}</option></select></div>
     <div class="op-line-resolved full-span"><span class="muted-text">${foundationT("supply.searchAndSelectASKU")}</span></div>
     <div class="field"><label>${foundationT("supply.sealedPackQuantity")}</label><input class="input supply-line-qty" type="number" min="1" step="1" value="${escapeHtml(model.quantity)}" required></div>
     <div class="field"><label>${foundationT("supply.lot")}</label><input class="input supply-line-lot" maxlength="100" value="${escapeHtml(model.lotNumber || "")}"></div>
@@ -11520,6 +11775,24 @@ function addSupplyLine(line = {}, target = null) {
     <div class="field full-span"><label>${foundationT("supply.lineNotes")}</label><input class="input supply-line-notes" maxlength="1000" value="${escapeHtml(model.notes || "")}"></div>
     <button class="icon-button supply-remove-line" type="button" title="${foundationT("supply.removeLine")}">x</button>`;
   row.querySelector(".supply-line-search").addEventListener("input", debounce(() => { void renderSupplySkuSearchResults(row); }, 250));
+  row.querySelector(".supply-line-product").addEventListener("change", async (event) => {
+    const productId = event.target.value;
+    clearSupplyLineSkuSelection(row);
+    populateSupplyAttributeOptions(row);
+    syncSupplyLineRow(row);
+    if (!productId) return;
+    try {
+      await loadProductSkuOptions(productId);
+      if (!row.isConnected || row.querySelector(".supply-line-product").value !== productId) return;
+      populateSupplyAttributeOptions(row);
+      resolveSupplyLineSku(row);
+    } catch (exception) {
+      row.querySelector(".op-line-resolved").textContent = getFriendlyWorkspaceError(exception);
+    }
+  });
+  row.querySelectorAll(".supply-line-power, .supply-line-color, .supply-line-size").forEach((select) => {
+    select.addEventListener("change", () => { resolveSupplyLineSku(row); syncSupplyLineRow(row); });
+  });
   row.querySelector(".supply-remove-line").addEventListener("click", () => {
     syncCurrentSupplyPage();
     if (supplyEditorLines.length > 1) {
@@ -11632,16 +11905,75 @@ async function renderSupplySkuSearchResults(row) {
 
 function seedSupplyLineSkuSelection(row, skuId) {
   const model = supplyEditorLineById.get(row.dataset.supplyLineKey);
-  const sku = operationSkuOptions.find((value) => value.id === skuId) ||
+  const loadedSku = operationSkuOptions.find((value) => value.id === skuId);
+  const sku = loadedSku ||
     (model?.skuCode ? { id: skuId, skuCode: model.skuCode, productName: model.productName || "" } : null);
   row.querySelector(".supply-line-sku").value = skuId || "";
+  if (sku?.productId) {
+    row.querySelector(".supply-line-product").value = sku.productId;
+    populateSupplyAttributeOptions(row, { powerKey: operationPowerKey(sku), colorName: sku.colorName || "", size: sku.size || "" });
+    void loadProductSkuOptions(sku.productId).then(() => {
+      if (row.isConnected && row.querySelector(".supply-line-sku").value === skuId) {
+        populateSupplyAttributeOptions(row, { powerKey: operationPowerKey(sku), colorName: sku.colorName || "", size: sku.size || "" });
+      }
+    }).catch(() => {});
+  }
+  if (model && sku) {
+    model.skuCode = sku.skuCode;
+    model.productName = sku.productName;
+  }
   row.querySelector(".op-line-resolved").innerHTML = sku
     ? `<span class="status-pill status-ok">${foundationT("supply.selectedSKU")}</span><strong>${escapeHtml(sku.skuCode)}</strong><span class="muted-cell">${escapeHtml(sku.productName)}</span>`
-    : `<span class="status-pill status-warn">${foundationT("supply.unknownSKU")}</span><span class="muted-cell">${escapeHtml(shortId(skuId, "SKU"))}</span>`;
-  if (!sku && skuId) {
+      : `<span class="status-pill status-warn">${foundationT("supply.unknownSKU")}</span>`;
+  if (!loadedSku && skuId) {
     void ensureSkuOption(skuId).then((loaded) => {
       if (loaded && row.isConnected) seedSupplyLineSkuSelection(row, skuId);
     });
+  }
+}
+
+function clearSupplyLineSkuSelection(row) {
+  row.querySelector(".supply-line-sku").value = "";
+  row.querySelector(".op-line-resolved").innerHTML = `<span class="muted-text">${escapeHtml(foundationT("app.inline.selectProductAttributesToResolveSKU"))}</span>`;
+  const model = supplyEditorLineById.get(row.dataset.supplyLineKey);
+  if (model) { model.skuCode = null; model.productName = null; }
+}
+
+function populateSupplyAttributeOptions(row, preferred = {}) {
+  const productId = row.querySelector(".supply-line-product").value;
+  const product = operationProductOptions.find((value) => value.id === productId);
+  const skus = operationSkuOptions.filter((sku) => sku.productId === productId);
+  const powerValues = uniqueSortedValues(skus.map(operationPowerKey).filter(Boolean), comparePowerKeys);
+  const colorValues = uniqueSortedValues(skus.map((sku) => sku.colorName || "").filter(Boolean));
+  const sizeValues = uniqueSortedValues(skus.map((sku) => sku.size || "").filter(Boolean));
+  const isSolution = product?.productType === "Solution";
+  const power = row.querySelector(".supply-line-power");
+  const color = row.querySelector(".supply-line-color");
+  const size = row.querySelector(".supply-line-size");
+  setSelectOptionsPreservingValue(power, isSolution ? [{ value: "", label: "Not used" }] : [{ value: "", label: foundationT("app.inline.power") }, ...powerValues.map((value) => ({ value, label: formatOperationPowerKey(value) }))], isSolution ? "" : preferred.powerKey ?? power.value);
+  setSelectOptionsPreservingValue(color, isSolution ? [{ value: "", label: "Not used" }] : [{ value: "", label: foundationT("app.inline.color") }, ...colorValues.map((value) => ({ value, label: value }))], isSolution ? "" : preferred.colorName ?? color.value);
+  setSelectOptionsPreservingValue(size, [{ value: "", label: foundationT("app.inline.package") }, ...sizeValues.map((value) => ({ value, label: value }))], preferred.size ?? size.value);
+  power.disabled = Boolean(isSolution);
+  color.disabled = Boolean(isSolution);
+}
+
+function resolveSupplyLineSku(row) {
+  clearSupplyLineSkuSelection(row);
+  const productId = row.querySelector(".supply-line-product").value;
+  if (!productId) return;
+  const product = operationProductOptions.find((value) => value.id === productId);
+  const isSolution = product?.productType === "Solution";
+  const power = row.querySelector(".supply-line-power").value;
+  const color = row.querySelector(".supply-line-color").value;
+  const size = row.querySelector(".supply-line-size").value;
+  if (!isSolution && (!power || !color)) return;
+  const matches = operationSkuOptions.filter((sku) => sku.productId === productId && (isSolution || operationPowerKey(sku) === power) && (isSolution || (sku.colorName || "") === color) && (sku.size || "") === size);
+  if (matches.length === 1) {
+    seedSupplyLineSkuSelection(row, matches[0].id);
+  } else {
+    row.querySelector(".op-line-resolved").innerHTML = matches.length === 0
+      ? `<span class="status-pill status-warn">${escapeHtml(foundationT("app.inventoryNoMatchingSku"))}</span>`
+      : `<span class="status-pill status-warn">${escapeHtml(foundationT("app.inline.sKUConflict"))}</span>`;
   }
 }
 
@@ -11671,8 +12003,8 @@ async function loadSupplyShipments() {
     }
     tbody.innerHTML = rows.length === 0 ? `<tr><td colspan="${columnCount}">${foundationT("supply.noSupplyShipmentsMatchTheCurrentFilters")}</td></tr>` : rows.map((row) => `
       <tr class="click-row ${row.id === selectedSupplyShipmentId ? "selected-row" : ""}" data-supply-id="${escapeHtml(row.id)}">
-        <td><strong>${escapeHtml(row.shipmentNumber)}</strong><span class="muted-cell">${escapeHtml(row.invoiceNumber || foundationT("supply.noInvoice"))}</span></td>
-        <td>${escapeHtml(row.supplierName)}<span class="muted-cell">${escapeHtml(row.destinationLocationName || "-")} / ${escapeHtml(row.quantity || 0)} ${foundationT("supply.packs")}</span></td>
+        <td><strong><bdi dir="ltr">${escapeHtml(row.shipmentNumber)}</bdi></strong><span class="muted-cell">${row.invoiceNumber ? `<bdi dir="auto">${escapeHtml(row.invoiceNumber)}</bdi>` : foundationT("supply.noInvoice")}</span></td>
+        <td><span dir="auto">${escapeHtml(row.supplierName)}</span><span class="muted-cell"><span dir="auto">${escapeHtml(row.destinationLocationName || "-")}</span> / ${escapeHtml(row.quantity || 0)} ${foundationT("supply.packs")}</span></td>
         <td><span class="status-pill ${row.status === "Received" ? "status-ok" : row.status === "Cancelled" ? "status-muted" : "status-warn"}">${escapeHtml(supplyStatusLabel(row.status))}</span></td>
         <td><button class="button secondary table-action" type="button" data-supply-detail="${escapeHtml(row.id)}">${foundationT("supply.details")}</button></td>
       </tr>`).join("");
@@ -11737,7 +12069,7 @@ async function showSupplyDetail(id, linePage = 1) {
     });
     target.innerHTML = `
       <div class="section-head">
-        <div><h2>${escapeHtml(shipment.shipmentNumber)}</h2><p class="muted-text">${escapeHtml(shipment.supplierName)} / ${escapeHtml(shipment.invoiceNumber || "-")}</p></div>
+        <div><h2><bdi dir="ltr">${escapeHtml(shipment.shipmentNumber)}</bdi></h2><p class="muted-text"><span dir="auto">${escapeHtml(shipment.supplierName)}</span> / <bdi dir="auto">${escapeHtml(shipment.invoiceNumber || "-")}</bdi></p></div>
         <div class="inline-actions">
           <span class="status-pill ${shipment.status === "Received" ? "status-ok" : shipment.status === "Cancelled" ? "status-muted" : "status-warn"}">${escapeHtml(supplyStatusLabel(shipment.status))}</span>
           ${canWrite && shipment.status === "Draft" ? `<button class="button secondary" type="button" id="supply-edit">${foundationT("supply.edit")}</button><button class="button primary" type="button" id="supply-confirm" ${readiness.canConfirm ? "" : `disabled title="${escapeHtml(readiness.message)}"`}>${foundationT("supply.confirmArrival")}</button><button class="button secondary" type="button" id="supply-cancel">${foundationT("supply.cancel")}</button>` : ""}
@@ -11747,17 +12079,17 @@ async function showSupplyDetail(id, linePage = 1) {
       ${shipment.status === "Draft" && !readiness.canConfirm ? `<p class="form-error inline-warning">${escapeHtml(readiness.message)}</p>` : ""}
       ${shipment.notes ? `<p class="muted-text"><strong>${foundationT("supply.notes")}:</strong> ${escapeHtml(shipment.notes)}</p>` : ""}
       <div class="detail-grid supply-readiness-grid">
-        <div><span>${foundationT("supply.destinationWarehouse")}</span><strong>${escapeHtml(shipment.destinationLocationName || shortId(shipment.destinationLocationId, "LOC"))}</strong></div>
+        <div><span>${foundationT("supply.destinationWarehouse")}</span><strong>${escapeHtml(shipment.destinationLocationName || foundationT("app.inline.unknownLocation"))}</strong></div>
         <div><span>${foundationT("supply.shipmentDate")}</span><strong>${escapeHtml(formatDateTime(shipment.shipmentDate))}</strong></div>
         <div><span>${foundationT("supply.readiness")}</span><strong class="${readiness.canConfirm ? "status-ok" : "status-warn"}">${escapeHtml(uiText(readiness.label))}</strong></div>
       </div>
-      ${shipment.inventoryReceiptOperationId ? `<p class="muted-text">${foundationT("supply.inventoryReceiptOperation")}: <strong>${escapeHtml(shipment.inventoryReceiptOperationNumber || shortId(shipment.inventoryReceiptOperationId, "OP"))}</strong></p>` : ""}
+        ${shipment.inventoryReceiptOperationId ? `<p class="muted-text">${foundationT("supply.inventoryReceiptOperation")}: <strong><bdi dir="ltr">${escapeHtml(shipment.inventoryReceiptOperationNumber || foundationT("stock.values.unknownOperation"))}</bdi></strong></p>` : ""}
       ${renderSupplyReceivingPanel({ shipment, receiving, quantityByLine, openReceivingSession, receivingLines, canReceive })}
       <h3>${foundationT("supply.lines")} <span class="muted-text">${escapeHtml(lineResult.totalCount)}</span></h3>
       <div class="table-wrap compact-table"><table><thead><tr><th>${escapeHtml(foundationT("app.sku"))}</th><th>${foundationT("supply.qty")}</th><th>${foundationT("supply.batch")}</th></tr></thead><tbody>${shipment.lines.map((line) => `
-        <tr><td><strong>${escapeHtml(line.skuCode)}</strong><span class="muted-cell">${escapeHtml(line.productName)}</span>${line.notes ? `<span class="muted-cell">${escapeHtml(line.notes)}</span>` : ""}</td><td>${escapeHtml(line.quantity)}</td><td>${escapeHtml(line.lotNumber || "-")} / ${escapeHtml(renderDateOnly(line.expiryDate || "-"))}</td></tr>`).join("")}</tbody></table></div>
+        <tr><td><strong><bdi dir="ltr">${escapeHtml(line.skuCode)}</bdi></strong><span class="muted-cell" dir="auto">${escapeHtml(line.productName)}</span>${line.notes ? `<span class="muted-cell" dir="auto">${escapeHtml(line.notes)}</span>` : ""}</td><td>${escapeHtml(line.quantity)}</td><td><bdi dir="auto">${escapeHtml(line.lotNumber || "-")}</bdi> / <bdi dir="ltr">${escapeHtml(renderDateOnly(line.expiryDate || "-"))}</bdi></td></tr>`).join("")}</tbody></table></div>
       <h3>${foundationT("supply.history")}</h3>
-      <div class="table-wrap compact-table"><table><thead><tr><th>${foundationT("supply.action")}</th><th>${foundationT("supply.time")}</th><th>${foundationT("supply.summary")}</th></tr></thead><tbody>${shipment.history.length === 0 ? `<tr><td colspan="3">${foundationT("supply.noHistory")}</td></tr>` : shipment.history.map((item) => `<tr><td>${escapeHtml(systemValueLabel(item.action))}</td><td>${escapeHtml(formatDateTime(item.createdAt))}</td><td>${escapeHtml(systemValueLabel(item.summary))}</td></tr>`).join("")}</tbody></table></div>
+      <div class="table-wrap compact-table"><table><thead><tr><th>${foundationT("supply.action")}</th><th>${foundationT("supply.time")}</th><th>${foundationT("supply.summary")}</th></tr></thead><tbody>${shipment.history.length === 0 ? `<tr><td colspan="3">${foundationT("supply.noHistory")}</td></tr>` : shipment.history.map((item) => `<tr><td>${escapeHtml(stockSystemValueLabel(item.action, "supplyAction"))}</td><td><bdi>${escapeHtml(formatDateTime(item.createdAt))}</bdi></td><td>${supplyHistorySummaryMarkup(item.summary)}</td></tr>`).join("")}</tbody></table></div>
       <div class="pagination" id="supply-detail-line-pagination"></div>`;
 
     const detailPager = document.getElementById("supply-detail-line-pagination");
@@ -11846,7 +12178,7 @@ function renderSupplyReceivingPanel({ shipment, receiving, quantityByLine, openR
               const saved = supplyReceivingDrafts.get(`${openReceivingSession.id}:${line.id}`);
               const lineLabel = `${line.skuCode || foundationT("app.sku")} — ${line.productName || ""}`.trim();
               return `<tr data-sku-code="${escapeHtml(line.skuCode || "")}">
-                <th scope="row" class="supply-receiving-sku"><strong>${escapeHtml(line.skuCode)}</strong><span>${escapeHtml(line.productName)}</span></th>
+                <th scope="row" class="supply-receiving-sku"><strong><bdi dir="ltr">${escapeHtml(line.skuCode)}</bdi></strong><span dir="auto">${escapeHtml(line.productName)}</span></th>
                 <td class="supply-quantity-cell">${escapeHtml(line.quantity)}</td>
                 <td class="supply-quantity-cell">${escapeHtml(aggregate.cumulativeReceived)}</td>
                 <td class="supply-quantity-cell">${escapeHtml(aggregate.outstandingQuantity)}</td>
@@ -12159,10 +12491,16 @@ function problemDetailsToList(exception) {
 async function renderStocktakes() {
   const isAdmin = isSystemAdminRole(getAuth()?.user.role);
   document.getElementById("view").innerHTML = `
-    <section class="catalog-layout">
+    ${pageIntro({ eyebrow: foundationT("navigation.stocktake"), title: foundationT("navigation.stocktake"), body: foundationT("app.inline.countPhysicalStockBySKULotAndExpiryThen") })}
+    ${workspaceShortcuts([
+      ...(isAdmin ? [{ target: "stocktake-open-session", label: "app.inline.openSession" }] : []),
+      { target: "stocktake-sessions", label: "shortcuts.sessions" },
+      { target: "stocktake-detail", label: "shortcuts.sessionDetails" }
+    ])}
+    <section class="catalog-layout stock-stocktake-layout">
       <aside class="catalog-side">
-        <section class="band">
-          <div class="section-head"><div><h2>${escapeHtml(foundationT("navigation.stocktake"))}</h2><p class="muted-text">${escapeHtml(foundationT("app.inline.countPhysicalStockBySKULotAndExpiryThen"))}</p></div><button id="stocktake-refresh" class="button secondary" type="button">${escapeHtml(foundationT("common.refresh"))}</button></div>
+        <section class="band" id="stocktake-open-session">
+          <div class="section-head"><h2>${escapeHtml(foundationT(isAdmin ? "app.inline.openSession" : "navigation.stocktake"))}</h2><button id="stocktake-refresh" class="button secondary" type="button">${escapeHtml(foundationT("common.refresh"))}</button></div>
           ${isAdmin ? `
             <form id="stocktake-create-form" class="form">
               <div class="form-error" id="stocktake-error" hidden></div>
@@ -12173,7 +12511,7 @@ async function renderStocktakes() {
         </section>
       </aside>
       <section class="catalog-main">
-        <section class="band">
+        <section class="band" id="stocktake-sessions">
           <div class="section-head"><h2>${escapeHtml(foundationT("app.inline.sessions"))}</h2><span id="stocktake-count" class="muted-text">${escapeHtml(foundationT("common.loading"))}</span></div>
           <div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("app.inline.session"))}</th><th>${escapeHtml(foundationT("app.inventoryLocation"))}</th><th>${escapeHtml(foundationT("payments.status"))}</th><th>${escapeHtml(foundationT("app.inline.counted"))}</th><th>${escapeHtml(foundationT("app.inline.discrepancy"))}</th><th>${escapeHtml(foundationT("app.created"))}</th><th>${escapeHtml(foundationT("payments.actions"))}</th></tr></thead><tbody id="stocktake-rows"></tbody></table></div>
         </section>
@@ -12181,6 +12519,7 @@ async function renderStocktakes() {
       </section>
     </section>`;
 
+  wireWorkspaceShortcuts();
   document.getElementById("stocktake-refresh").addEventListener("click", loadStocktakes);
   document.getElementById("stocktake-create-form")?.addEventListener("submit", createStocktakeSession);
   await loadStocktakeReferenceData();
@@ -12209,9 +12548,9 @@ async function loadStocktakes() {
     tbody.innerHTML = result.items.length === 0 ? `<tr><td colspan="7">${escapeHtml(foundationT("app.inline.noStocktakeSessionsYet"))}</td></tr>` : result.items.map((session) => {
       const location = inventoryLocations.find((value) => value.id === session.locationId);
       return `<tr>
-        <td>${escapeHtml(stocktakeReference(session, location))}</td>
-        <td>${escapeHtml(location?.name || shortId(session.locationId, "LOC"))}</td>
-        <td>${escapeHtml(systemValueLabel(session.status))}</td>
+        <td><bdi dir="ltr">${escapeHtml(stocktakeReference(session, location))}</bdi></td>
+        <td dir="auto">${escapeHtml(location?.name || foundationT("app.inline.unknownLocation"))}</td>
+        <td>${escapeHtml(stockSystemValueLabel(session.status, "status"))}</td>
         <td>${escapeHtml(session.productsCounted)}</td>
         <td>${escapeHtml(`${session.totalDiscrepancyUnits} ${foundationT("stocktake.totalPhysicalPieces")}`)}</td>
         <td>${escapeHtml(formatDateTime(session.createdAt))}</td>
@@ -12257,13 +12596,13 @@ async function showStocktakeDetail(sessionId) {
   const location = inventoryLocations.find((value) => value.id === session.locationId);
   target.innerHTML = `
     <div class="section-head">
-      <div><h2>${escapeHtml(stocktakeReference(session, location))}</h2><p class="muted-text">${escapeHtml(systemValueLabel(session.status))}</p></div>
+      <div><h2><bdi dir="ltr">${escapeHtml(stocktakeReference(session, location))}</bdi></h2><p class="muted-text">${escapeHtml(stockSystemValueLabel(session.status, "status"))}</p></div>
       ${isAdmin && session.status === "Draft" ? `<button id="stocktake-confirm" class="button primary" type="button">${escapeHtml(foundationT("app.inline.confirmAdjustments"))}</button>` : ""}
     </div>
     ${session.notes ? `<p class="muted-text"><strong>${escapeHtml(foundationT("payments.notes"))}:</strong> ${escapeHtml(session.notes)}</p>` : ""}
     <div class="table-wrap compact-table"><table><thead><tr><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("app.lot"))}</th><th>${escapeHtml(foundationT("app.catalogExpiry"))}</th><th>${escapeHtml(foundationT("stocktake.packs"))}</th><th>${escapeHtml(foundationT("stocktake.pieces"))}</th><th>${escapeHtml(foundationT("stocktake.physicalPacks"))}</th><th>${escapeHtml(foundationT("stocktake.physicalPieces"))}</th><th>${escapeHtml(foundationT("stocktake.totalPhysicalPieces"))}</th><th>${escapeHtml(foundationT("payments.merchantOpening.note"))}</th></tr></thead><tbody>${session.lines.length === 0
       ? `<tr><td colspan="9">${escapeHtml(foundationT("app.inline.noCountedLinesYet"))}</td></tr>`
-      : session.lines.map((line) => `<tr><td>${escapeHtml(stocktakeSkuLabel(line.skuId))}</td><td>${escapeHtml(line.lotNumber || "-")}</td><td>${escapeHtml(renderDateOnly(line.expiryDate || "-"))}</td><td>${escapeHtml(line.systemPackCount ?? line.systemQtyBefore)}</td><td>${escapeHtml(line.systemPieceCount ?? 0)}</td><td>${escapeHtml(line.physicalPackCount ?? line.physicalCount)}</td><td>${escapeHtml(line.physicalPieceCount ?? 0)}</td><td>${escapeHtml(line.deltaPhysicalPieces ?? foundationT("app.inline.legacyUnitUnknown"))}<span class="muted-cell">${escapeHtml(line.piecesPerPackSnapshot ? `${foundationT("stocktake.packSize")}: ${line.piecesPerPackSnapshot}` : "")}</span></td><td>${escapeHtml(line.lineNote || "-")}</td></tr>`).join("")}</tbody></table></div>
+      : session.lines.map((line) => `<tr><td><bdi dir="auto">${escapeHtml(stocktakeSkuLabel(line.skuId))}</bdi></td><td><bdi dir="auto">${escapeHtml(line.lotNumber || "-")}</bdi></td><td><bdi dir="ltr">${escapeHtml(renderDateOnly(line.expiryDate || "-"))}</bdi></td><td>${escapeHtml(line.systemPackCount ?? line.systemQtyBefore)}</td><td>${escapeHtml(line.systemPieceCount ?? 0)}</td><td>${escapeHtml(line.physicalPackCount ?? line.physicalCount)}</td><td>${escapeHtml(line.physicalPieceCount ?? 0)}</td><td>${escapeHtml(line.deltaPhysicalPieces ?? foundationT("app.inline.legacyUnitUnknown"))}<span class="muted-cell">${escapeHtml(line.piecesPerPackSnapshot ? `${foundationT("stocktake.packSize")}: ${line.piecesPerPackSnapshot}` : "")}</span></td><td dir="auto">${escapeHtml(line.lineNote || "-")}</td></tr>`).join("")}</tbody></table></div>
     ${isAdmin && session.status === "Draft" ? `
       <form id="stocktake-lines-form" class="form wide-form compact-form">
         <div class="form-error" id="stocktake-lines-error" hidden></div>
@@ -12279,7 +12618,12 @@ async function showStocktakeDetail(sessionId) {
       row.className = "stocktake-line-row";
       row.innerHTML = `
         <input class="stocktake-line-sku" type="hidden" value="${escapeHtml(line.skuId || "")}">
-        <div class="field op-line-finder"><label>${escapeHtml(foundationT("supply.findSKU"))}</label><input class="input stocktake-line-search" type="search" autocomplete="off" placeholder="${escapeHtml(foundationT("app.attribute.productColorPowerOrSKUCode"))}"><div class="op-line-search-results" hidden></div><div class="stocktake-line-resolved muted-text">${escapeHtml(foundationT("supply.searchAndSelectASKU"))}</div></div>
+        <div class="field op-line-finder"><label>${escapeHtml(foundationT("supply.findSKU"))}</label><input class="input stocktake-line-search" type="search" autocomplete="off" placeholder="${escapeHtml(foundationT("app.attribute.productColorPowerOrSKUCode"))}"><div class="op-line-search-results" hidden></div></div>
+        <div class="field stocktake-line-attribute"><label>${escapeHtml(foundationT("app.product"))}</label><select class="select stocktake-line-product"><option value="">${escapeHtml(foundationT("app.inline.selectProduct"))}</option>${operationProductOptions.map((product) => `<option value="${escapeHtml(product.id)}">${escapeHtml(product.label)}</option>`).join("")}</select></div>
+        <div class="field stocktake-line-attribute"><label>${escapeHtml(foundationT("app.inline.power"))}</label><select class="select stocktake-line-power"><option value="">${escapeHtml(foundationT("app.inline.power"))}</option></select></div>
+        <div class="field stocktake-line-attribute"><label>${escapeHtml(foundationT("app.inline.color"))}</label><select class="select stocktake-line-color"><option value="">${escapeHtml(foundationT("app.inline.color"))}</option></select></div>
+        <div class="field stocktake-line-attribute"><label>${escapeHtml(foundationT("app.inline.package"))}</label><select class="select stocktake-line-size"><option value="">${escapeHtml(foundationT("app.inline.package"))}</option></select></div>
+        <div class="stocktake-line-resolved muted-text">${escapeHtml(foundationT("supply.searchAndSelectASKU"))}</div>
         <div class="field"><label>${escapeHtml(foundationT("app.inline.lotNumber"))}</label><input class="input stocktake-line-lot" value="${escapeHtml(line.lotNumber || "")}" placeholder="${escapeHtml(foundationT("app.attribute.blankIfNone"))}"></div>
         <div class="field"><label>${escapeHtml(foundationT("app.inline.expiryDate"))}</label><input class="input stocktake-line-expiry" type="date" value="${escapeHtml(line.expiryDate || "")}"></div>
         <div class="field"><label>${escapeHtml(foundationT("stocktake.physicalPacks"))}</label><input class="input stocktake-line-pack-count" type="number" min="0" step="1" value="${escapeHtml(line.physicalPackCount ?? line.physicalCount ?? 0)}"></div>
@@ -12288,6 +12632,23 @@ async function showStocktakeDetail(sessionId) {
         <button class="button secondary" type="button" data-remove-line>${escapeHtml(foundationT("app.inline.remove"))}</button>`;
       editor.appendChild(row);
       row.querySelector(".stocktake-line-search").addEventListener("input", debounce(() => { void renderStocktakeSkuSearchResults(row); }, 250));
+      row.querySelector(".stocktake-line-product").addEventListener("change", async (event) => {
+        const productId = event.target.value;
+        clearStocktakeLineSkuSelection(row);
+        populateStocktakeAttributeOptions(row);
+        if (!productId) return;
+        try {
+          await loadProductSkuOptions(productId);
+          if (!row.isConnected || row.querySelector(".stocktake-line-product").value !== productId) return;
+          populateStocktakeAttributeOptions(row);
+          resolveStocktakeLineSku(row);
+        } catch (exception) {
+          row.querySelector(".stocktake-line-resolved").textContent = getFriendlyWorkspaceError(exception);
+        }
+      });
+      row.querySelectorAll(".stocktake-line-power, .stocktake-line-color, .stocktake-line-size").forEach((select) => {
+        select.addEventListener("change", () => resolveStocktakeLineSku(row));
+      });
       if (line.skuId) seedStocktakeLineSkuSelection(row, line.skuId);
       row.querySelector("[data-remove-line]").addEventListener("click", () => row.remove());
     };
@@ -12301,7 +12662,7 @@ async function showStocktakeDetail(sessionId) {
 }
 
 function stocktakeSkuLabel(skuId) {
-  return inventorySkuOptions.find((sku) => sku.id === skuId)?.label || shortId(skuId, "SKU");
+  return inventorySkuOptions.find((sku) => sku.id === skuId)?.label || operationSkuOptions.find((sku) => sku.id === skuId)?.label || foundationT("supply.unknownSKU");
 }
 
 async function saveStocktakeLines(event, sessionId) {
@@ -12350,7 +12711,7 @@ async function renderNotifications() {
   const canReadRecalls = ["Admin", "ERPAdmin", "CLevel"].includes(auth?.user.role);
   notificationPageState = { page: 1, pageSize: 10 };
   document.getElementById("view").innerHTML = `
-    <section class="band">
+    <section class="band notifications-workspace">
       <div class="section-head">
         <div>
           <h2>${escapeHtml(foundationT("navigation.notifications"))}</h2>
@@ -12379,13 +12740,13 @@ async function renderNotifications() {
       </div>
     </section>
     ${canReadRecalls ? `
-      <section class="band" id="merchant-expiry-recalls-section">
+      <section class="band notifications-recall-band" id="merchant-expiry-recalls-section">
         <div class="section-head"><div><h2>${escapeHtml(foundationT("app.inline.merchantExpiryRecalls"))}</h2><p class="muted-text">${escapeHtml(foundationT("app.inline.soldMerchantBatchesInsideTheConfiguredExpiryWindowOrdered"))}</p></div><span id="merchant-recall-count" class="status-pill status-muted">${escapeHtml(foundationT("common.loading"))}</span></div>
         <div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("customer.merchant"))}</th><th>${escapeHtml(foundationT("app.inline.sKUProduct"))}</th><th>${escapeHtml(foundationT("app.lot"))}</th><th>${escapeHtml(foundationT("app.catalogExpiry"))}</th><th>${escapeHtml(foundationT("app.sold"))}</th><th>${escapeHtml(foundationT("app.returned"))}</th><th>${escapeHtml(foundationT("payments.status"))}</th><th>${escapeHtml(foundationT("payments.actions"))}</th></tr></thead><tbody id="merchant-recall-rows"><tr><td colspan="8">${escapeHtml(foundationT("app.inline.loadingRecalls"))}</td></tr></tbody></table></div>
         ${isAdmin ? `<form id="merchant-recall-config" class="form grid-form band-subtle"><div class="field"><label for="merchant-recall-months">${escapeHtml(foundationT("app.inline.globalExpiryWindowMonths"))}</label><input id="merchant-recall-months" class="input" type="number" min="1" max="120" value="24" required></div><label class="inline-check"><input id="merchant-recall-active" type="checkbox"> ${escapeHtml(foundationT("app.inline.dailyScanActive"))}</label><div class="form-actions"><button class="button secondary" type="submit">${escapeHtml(foundationT("app.inline.saveRecallSettings"))}</button></div></form>` : ""}
       </section>` : ""}
     ${isAdmin ? `
-      <section class="band">
+      <section class="band notifications-admin-band">
         <h2>${escapeHtml(foundationT("app.inline.manualAlertTriggers"))}</h2>
         <p class="muted-text">${escapeHtml(foundationT("app.inline.runAlertScansOnDemandWhenYouWantTo"))}</p>
         <div class="toolbar">
@@ -12573,11 +12934,22 @@ async function loadNotifications(page = notificationPageState.page || 1) {
 function renderNotificationCard(item) {
   const tone = item.isRead ? "status-muted" : "status-warning";
   const target = item.targetRole ? roleLabel(item.targetRole) : (item.targetUserId ? foundationT("app.specificEmployee") : foundationT("notifications.broadcast"));
-  const actionLabel = uiText(item.actionLabel || notificationActionLabel(item));
+  const actionLabel = companyValueLabel(item.actionLabel || notificationActionLabel(item), "notifications.action.relatedRecord");
   const paymentWorkflow = isPaymentWorkflowNotification(item);
+  const referenceTitle = notificationReferenceTitle(item);
+  const rawReferenceCode = String(item.referenceCode || "").trim();
+  const opaqueBatchCode = String(item.referenceType || "").toLowerCase() === "inventorybatch"
+    && /^BATCH-[A-F0-9]{32}$/i.test(rawReferenceCode);
+  const referenceCode = opaqueBatchCode
+    ? ""
+    : rawReferenceCode
+    ? contextualReference({ businessReference: item.referenceCode, context: referenceTitle, prefix: referencePrefix(item.referenceType), language: currentLanguage })
+    : (item.referenceType && String(item.referenceType).toLowerCase() === "inventorybatch"
+      ? ""
+      : (item.referenceId ? shortId(item.referenceId, referencePrefix(item.referenceType)) : ""));
   const recordCaption = paymentWorkflow
-    ? item.referenceTitle || paymentT("payment")
-    : [item.referenceCode, item.referenceTitle].filter(Boolean).join(" / ");
+    ? referenceTitle || paymentT("payment")
+    : [referenceCode, referenceTitle].filter(Boolean).join(" / ");
   const actionButton = item.referenceId
     ? `<button class="button secondary table-action" type="button" data-resolve-notification="${escapeHtml(item.id)}">${escapeHtml(actionLabel)}</button>`
     : "";
@@ -12589,8 +12961,8 @@ function renderNotificationCard(item) {
             <span class="status-pill ${tone}">${escapeHtml(notificationTypeLabel(item.alertType))}</span>
             <span class="muted-text">${escapeHtml(formatDateTime(item.createdAt))}</span>
           </div>
-          <p class="notification-message">${escapeHtml(notificationMessageLabel(item))}</p>
-          ${recordCaption ? `<p class="muted-text notification-record-code">${escapeHtml(recordCaption)}</p>` : ""}
+          <p class="notification-message" dir="auto">${escapeHtml(notificationMessageLabel(item))}</p>
+          ${recordCaption ? `<p class="muted-text notification-record-code"><bdi dir="auto">${escapeHtml(recordCaption)}</bdi></p>` : ""}
         </div>
         <div class="notification-actions">
           <button class="button secondary table-action" type="button" data-toggle-notification="${escapeHtml(item.id)}">${escapeHtml(foundationT("payments.details"))}</button>
@@ -12601,8 +12973,8 @@ function renderNotificationCard(item) {
       <div id="notification-details-${escapeHtml(item.id)}" class="notification-details" hidden>
         <dl>
           <div><dt>${escapeHtml(foundationT("app.inline.target"))}</dt><dd>${escapeHtml(target)}</dd></div>
-          <div><dt>${escapeHtml(foundationT("app.inline.channel"))}</dt><dd>${escapeHtml(item.channel ? uiText(item.channel) : "-")}</dd></div>
-          <div><dt>${escapeHtml(foundationT("payments.reference"))}</dt><dd>${escapeHtml(paymentWorkflow ? (item.referenceTitle || paymentT("payment")) : (item.referenceCode || item.referenceType || "-"))}${item.referenceId && !item.referenceCode && !paymentWorkflow ? ` / ${escapeHtml(shortId(item.referenceId, referencePrefix(item.referenceType)))}` : ""}</dd></div>
+          <div><dt>${escapeHtml(foundationT("app.inline.channel"))}</dt><dd>${escapeHtml(item.channel ? notificationChannelLabel(item.channel) : "-")}</dd></div>
+          <div><dt>${escapeHtml(foundationT("payments.reference"))}</dt><dd><bdi dir="auto">${escapeHtml(paymentWorkflow ? (referenceTitle || paymentT("payment")) : (referenceCode || notificationReferenceTypeLabel(item.referenceType) || "-"))}</bdi></dd></div>
           <div><dt>${escapeHtml(foundationT("app.inline.eventLocation"))}</dt><dd>${item.referenceId ? escapeHtml(actionLabel) : "-"}</dd></div>
           <div><dt>${escapeHtml(foundationT("payments.status"))}</dt><dd>${item.isRead ? foundationT("app.inline.read") : foundationT("app.inline.unread")}</dd></div>
         </dl>
@@ -12668,7 +13040,61 @@ function notificationMessageLabel(item) {
   const eventKey = paymentNotificationEventKey(item);
   if (eventKey) return foundationT(`notifications.paymentEvent.${eventKey}`);
   if (isPaymentWorkflowNotification(item)) return foundationT("notifications.paymentEvent.generic");
-  return uiText(item?.message || "");
+  const message = String(item?.message || "").trim();
+  if (!message) return foundationT("notifications.message.reviewRecord");
+  const lowStock = message.match(/^Low stock at (.+?): (.+?) has (\d+(?:\.\d+)?) available pack\(s\), target is (\d+(?:\.\d+)?) pack\(s\), shortage is (\d+(?:\.\d+)?) pack\(s\)\. Review inventory targets and replenishment\.$/i);
+  if (lowStock) return foundationT("notifications.message.lowStock", { location: isolateBidi(lowStock[1]), sku: isolateBidi(lowStock[2]), available: lowStock[3], target: lowStock[4], shortage: lowStock[5] });
+  const expiry = message.match(/^Expiry alert at (.+?): (.+?) lot (.+?) has (\d+(?:\.\d+)?) pack\(s\) and is (.+?) on (\d{2}\/\d{2}\/\d{4})\. Review the batch before selling or transferring\.$/i);
+  if (expiry) return foundationT("notifications.message.expiry", { location: isolateBidi(expiry[1]), sku: isolateBidi(expiry[2]), lot: isolateBidi(expiry[3]), quantity: expiry[4], state: notificationExpiryState(expiry[5]), date: isolateBidi(expiry[6]) });
+  const unresolved = message.match(/^(?:(.+?) \(([^)]+)\)|(.+?)) remains ([A-Za-z]+) for (\d+) hour\(s\)\. Review and progress the operation\.$/i);
+  if (unresolved) return foundationT(unresolved[2] ? "notifications.message.unresolvedOperation" : "notifications.message.unresolvedOperationNoType", { operation: isolateBidi(unresolved[1] || unresolved[3]), type: unresolved[2] ? operationTypeLabel(unresolved[2]) : "", status: operationStatusLabel(unresolved[4]), hours: unresolved[5] });
+  const replenishment = message.match(/^Replenishment (.+?) was created as a Draft\. Review and confirm the warehouse transfer\.$/i);
+  if (replenishment) return foundationT("notifications.message.replenishmentDraft", { operation: isolateBidi(replenishment[1]) });
+  const replenishmentStage = message.match(/^Replenishment (.+?) (?:is|was) (Reserved|Shipped|Received|Draft|Completed|Cancelled)\.? ?(.*)$/i);
+  if (replenishmentStage) return foundationT("notifications.message.replenishmentStage", { operation: isolateBidi(replenishmentStage[1]), status: operationStatusLabel(replenishmentStage[2]), guidance: replenishmentGuidance(replenishmentStage[3]) });
+  const recall = message.match(/^Merchant batch recall: (.+?) received (.+?), lot (.+?), expiring (\d{2}\/\d{2}\/\d{4})\. The batch is (.+?)\. Confirm the physical quantity before starting a return\.$/i);
+  if (recall) return foundationT("notifications.message.merchantRecall", { merchant: isolateBidi(recall[1]), quantity: recall[2], lot: isolateBidi(recall[3]), date: isolateBidi(recall[4]), state: notificationExpiryState(recall[5]) });
+  const translated = uiText(message);
+  if (currentLanguage !== "ar" || translated !== message) return translated;
+  return foundationT("notifications.message.reviewRecord");
+}
+
+function notificationExpiryState(value) {
+  const state = String(value || "").trim().toLowerCase();
+  if (/expired|past expiry/.test(state)) return foundationT("notifications.expiryState.expired");
+  if (/soon|approach|near/.test(state)) return foundationT("notifications.expiryState.approaching");
+  return currentLanguage === "ar" ? foundationT("notifications.expiryState.unknown") : value;
+}
+
+function replenishmentGuidance(value) {
+  const text = String(value || "").trim();
+  if (/source clerk should ship/i.test(text)) return foundationT("notifications.replenishmentGuidance.ship");
+  if (/destination clerk should receive/i.test(text)) return foundationT("notifications.replenishmentGuidance.receive");
+  if (!text) return "";
+  const translated = uiText(text);
+  return currentLanguage !== "ar" || translated !== text ? translated : foundationT("notifications.message.reviewRecord");
+}
+
+function notificationReferenceTypeLabel(value) {
+  const keys = {
+    StockBalance: "notifications.referenceType.stockBalance", InventoryBatch: "notifications.referenceType.inventoryBatch",
+    PaymentLog: "notifications.referenceType.payment", Operation: "notifications.referenceType.operation",
+    Stocktake: "notifications.referenceType.stocktake", SupplyShipment: "notifications.referenceType.shipment",
+    Merchant: "notifications.referenceType.merchant", MerchantExpiryRecall: "notifications.referenceType.merchantRecall",
+    ExportLog: "notifications.referenceType.export"
+  };
+  return keys[value] ? foundationT(keys[value]) : companyValueLabel(value, "notifications.unknownReferenceType");
+}
+
+function notificationChannelLabel(value) {
+  const keys = { InApp: "notifications.channel.inApp", InAppNotification: "notifications.channel.inApp", Email: "notifications.channel.email", Push: "notifications.channel.push", System: "notifications.channel.system", Dashboard: "notifications.channel.dashboard" };
+  return keys[value] ? foundationT(keys[value]) : companyValueLabel(value, "notifications.unknownChannel");
+}
+
+function notificationReferenceTitle(item) {
+  const value = String(item?.referenceTitle || "").trim();
+  if (/^open-payment weekly summary$/i.test(value)) return foundationT("notifications.referenceTitle.weeklyPaymentSummary");
+  return value;
 }
 
 function notificationActionUrl(item) {
@@ -12749,10 +13175,13 @@ function notificationTypeLabel(type) {
     PaymentWorkflow: "paymentWorkflow",
     OperationStatus: "operationStatus",
     StocktakeConfirmed: "stocktakeConfirmed",
-    MerchantExpiryRecall: "merchantExpiryRecall"
+    MerchantExpiryRecall: "merchantExpiryRecall",
+    Replenishment: "replenishment",
+    ReturnApproval: "returnApproval",
+    TargetReplenishmentLowMainStock: "lowMainStock"
   };
   if (paymentNotificationEvents[type]) return foundationT("notifications.type.paymentWorkflow");
-  return keys[type] ? foundationT(`notifications.type.${keys[type]}`) : (type ? systemValueLabel(type) : foundationT("notifications.type.notification"));
+  return keys[type] ? foundationT(`notifications.type.${keys[type]}`) : (type ? companyValueLabel(type, "notifications.type.unknown") : foundationT("notifications.type.notification"));
 }
 
 async function markNotificationRead(id) {
@@ -12772,7 +13201,7 @@ async function runAlert(name) {
     const result = await request(`/api/v1/alerts/run/${name}`, { method: "POST" });
     await loadNotificationTypes();
     await loadNotifications();
-    notice(`Alert run matched ${result.matchedItems} item(s).`, "success");
+    notice(foundationT("operations.message.alertRunMatched", { count: result.matchedItems }), "success");
   } catch (exception) {
     notice(getFriendlyWorkspaceError(exception), "error");
   }
@@ -12782,7 +13211,7 @@ async function renderAdmin() {
   const isAdministrator = getAuth()?.user.role === "Admin";
   const canResetPasswords = isAdministrator;
   document.getElementById("view").innerHTML = `
-    <section class="band">
+    <section class="band admin-workspace">
       <div class="section-head">
         <div>
           <h2>${escapeHtml(foundationT("app.inline.usersAndAccess"))}</h2>
@@ -12900,7 +13329,7 @@ async function loadAdminUsers() {
         <td><button class="button primary table-action" type="button" data-admin-change-password="${escapeHtml(user.id)}">${escapeHtml(foundationT("app.inline.change"))}</button></td>
         <td>
           ${isCurrentPrimaryAdmin && user.isActive && user.role === "Admin" && !user.isPrimaryAdmin ? `<button class="button secondary table-action" type="button" data-admin-transfer-primary="${escapeHtml(user.id)}">${escapeHtml(foundationT("app.inline.makePrimary"))}</button>` : ""}
-          ${user.canDelete ? `<button class="button secondary table-action" type="button" data-admin-delete-user="${escapeHtml(user.id)}">${escapeHtml(foundationT("app.inline.delete"))}</button>` : `<button class="button secondary table-action" type="button" disabled title="${escapeHtml(user.deletionBlockedReason || "This account cannot be deleted.")}">${escapeHtml(foundationT("app.inline.protected"))}</button>`}
+          ${user.canDelete ? `<button class="button secondary table-action" type="button" data-admin-delete-user="${escapeHtml(user.id)}">${escapeHtml(foundationT("app.inline.delete"))}</button>` : `<button class="button secondary table-action" type="button" disabled title="${escapeHtml(user.deletionBlockedReason ? (uiText(user.deletionBlockedReason) === user.deletionBlockedReason && getFoundationLanguage() === "ar" ? foundationT("admin.accountDeletionBlocked") : uiText(user.deletionBlockedReason)) : foundationT("admin.accountDeletionBlocked"))}">${escapeHtml(foundationT("app.inline.protected"))}</button>`}
         </td>` : ""}
       </tr>`).join("");
 
@@ -13068,7 +13497,7 @@ async function changeAdminUserPassword(userId) {
     if (confirmInput) {
       confirmInput.value = "";
     }
-    notice(`Password changed for ${username}. Active sessions were revoked.`, "success");
+    notice(foundationT("operations.message.passwordChanged", { username }), "success");
     await loadAdminUsers();
   } catch (exception) {
     notice(getFriendlyWorkspaceError(exception), "error");
@@ -13134,7 +13563,7 @@ function roleLabel(role) {
     Accountant: "app.inline.accountant",
     WarehouseClerk: "app.inline.warehouseClerk"
   };
-  return keys[role] ? foundationT(keys[role]) : systemValueLabel(role);
+  return keys[role] ? foundationT(keys[role]) : companyValueLabel(role, "admin.unknownRole");
 }
 
 function referencePrefix(type) {
@@ -13186,8 +13615,63 @@ function seedStocktakeLineSkuSelection(row, skuId) {
   const sku = operationSkuOptions.find((value) => value.id === skuId);
   row.querySelector(".stocktake-line-sku").value = skuId || "";
   const resolved = row.querySelector(".stocktake-line-resolved");
-  resolved.textContent = sku ? `${sku.skuCode} - ${sku.productName}` : shortId(skuId, "SKU");
-  if (!sku && skuId) void ensureSkuOption(skuId).then((loaded) => { if (loaded && row.isConnected) seedStocktakeLineSkuSelection(row, skuId); });
+  if (sku?.productId) {
+    row.querySelector(".stocktake-line-product").value = sku.productId;
+    const preferred = { powerKey: operationPowerKey(sku), colorName: sku.colorName || "", size: sku.size || "" };
+    populateStocktakeAttributeOptions(row, preferred);
+    void loadProductSkuOptions(sku.productId).then(() => {
+      if (row.isConnected && row.querySelector(".stocktake-line-sku").value === skuId) populateStocktakeAttributeOptions(row, preferred);
+    }).catch(() => {});
+  }
+  replaceMarkup(resolved, sku
+    ? `<span class="status-pill status-ok">${escapeHtml(foundationT("supply.selectedSKU"))}</span><strong>${escapeHtml(sku.skuCode)}</strong><span class="muted-cell">${escapeHtml(sku.productName)}</span>`
+    : `<span class="status-pill status-warn">${escapeHtml(foundationT("supply.unknownSKU"))}</span><span class="muted-cell">${escapeHtml(shortId(skuId, "SKU"))}</span>`);
+  if (!sku && skuId) void ensureSkuOption(skuId).then((loaded) => {
+    if (loaded && row.isConnected && row.querySelector(".stocktake-line-sku").value === skuId) seedStocktakeLineSkuSelection(row, skuId);
+  });
+}
+
+function clearStocktakeLineSkuSelection(row) {
+  row.querySelector(".stocktake-line-sku").value = "";
+  replaceMarkup(row.querySelector(".stocktake-line-resolved"), `<span class="muted-text">${escapeHtml(foundationT("app.inline.selectProductAttributesToResolveSKU"))}</span>`);
+}
+
+function populateStocktakeAttributeOptions(row, preferred = {}) {
+  const productId = row.querySelector(".stocktake-line-product").value;
+  const product = operationProductOptions.find((value) => value.id === productId);
+  const skus = operationSkuOptions.filter((sku) => sku.productId === productId);
+  const powerValues = uniqueSortedValues(skus.map(operationPowerKey).filter(Boolean), comparePowerKeys);
+  const colorValues = uniqueSortedValues(skus.map((sku) => sku.colorName || "").filter(Boolean));
+  const sizeValues = uniqueSortedValues(skus.map((sku) => sku.size || "").filter(Boolean));
+  const isSolution = product?.productType === "Solution";
+  const power = row.querySelector(".stocktake-line-power");
+  const color = row.querySelector(".stocktake-line-color");
+  const size = row.querySelector(".stocktake-line-size");
+  setSelectOptionsPreservingValue(power, isSolution ? [{ value: "", label: "Not used" }] : [{ value: "", label: foundationT("app.inline.power") }, ...powerValues.map((value) => ({ value, label: formatOperationPowerKey(value) }))], isSolution ? "" : preferred.powerKey ?? power.value);
+  setSelectOptionsPreservingValue(color, isSolution ? [{ value: "", label: "Not used" }] : [{ value: "", label: foundationT("app.inline.color") }, ...colorValues.map((value) => ({ value, label: value }))], isSolution ? "" : preferred.colorName ?? color.value);
+  setSelectOptionsPreservingValue(size, [{ value: "", label: foundationT("app.inline.package") }, ...sizeValues.map((value) => ({ value, label: value }))], preferred.size ?? size.value);
+  power.disabled = Boolean(isSolution);
+  color.disabled = Boolean(isSolution);
+}
+
+function resolveStocktakeLineSku(row) {
+  clearStocktakeLineSkuSelection(row);
+  const productId = row.querySelector(".stocktake-line-product").value;
+  if (!productId) return;
+  const product = operationProductOptions.find((value) => value.id === productId);
+  const isSolution = product?.productType === "Solution";
+  const power = row.querySelector(".stocktake-line-power").value;
+  const color = row.querySelector(".stocktake-line-color").value;
+  const size = row.querySelector(".stocktake-line-size").value;
+  if (!isSolution && (!power || !color)) return;
+  const matches = operationSkuOptions.filter((sku) => sku.productId === productId && (isSolution || operationPowerKey(sku) === power) && (isSolution || (sku.colorName || "") === color) && (sku.size || "") === size);
+  if (matches.length === 1) {
+    seedStocktakeLineSkuSelection(row, matches[0].id);
+  } else {
+    replaceMarkup(row.querySelector(".stocktake-line-resolved"), matches.length === 0
+      ? `<span class="status-pill status-warn">${escapeHtml(foundationT("app.inventoryNoMatchingSku"))}</span>`
+      : `<span class="status-pill status-warn">${escapeHtml(foundationT("app.inline.sKUConflict"))}</span>`);
+  }
 }
 
 function canonicalOperationPayload(body) {
@@ -13275,10 +13759,10 @@ async function renderAudit() {
     ${pageIntro({
       eyebrow: "Oversight",
       title: "Audit history",
-      body: "Review successful system activity by person, time, section, and related record.",
+      body: "Review successful system activity by person, time, area, and related record.",
       metrics: scenarioCard("Events", "Loading", "status-muted", "audit-count")
     })}
-    <section class="band">
+    <section class="band audit-workspace">
       <div class="section-head"><div><h2>${escapeHtml(foundationT("app.systemActivity"))}</h2><p class="muted-text">${escapeHtml(foundationT("app.inline.theTrailRemainsAvailableEvenWhenTheOriginalAccount"))}</p></div><button class="button secondary" id="audit-refresh" type="button">${escapeHtml(foundationT("common.refresh"))}</button></div>
       <div class="form-grid audit-filters">
         <div class="field"><label for="audit-search">${escapeHtml(foundationT("app.findActivity"))}</label><input class="input" id="audit-search" placeholder="${escapeHtml(foundationT("app.activitySearchPlaceholder"))}"></div>
@@ -13289,7 +13773,7 @@ async function renderAudit() {
       <div class="table-wrap"><table><thead><tr><th>${escapeHtml(foundationT("payments.when"))}</th><th>${escapeHtml(foundationT("app.inline.fullNameAndRole"))}</th><th>${escapeHtml(foundationT("app.inline.activity"))}</th><th>${escapeHtml(foundationT("app.record"))}</th><th>${escapeHtml(foundationT("app.area"))}</th><th></th></tr></thead><tbody id="audit-rows"><tr><td colspan="6">${escapeHtml(foundationT("app.inline.loadingAuditHistory"))}</td></tr></tbody></table></div>
       <div class="pagination-bar" id="audit-pagination"></div>
     </section>
-    <section class="band" id="audit-detail"><h2>${escapeHtml(foundationT("app.inline.eventDetail"))}</h2><p class="muted-text">${escapeHtml(foundationT("app.inline.selectAnEventToInspectTheRecordedDetails"))}</p></section>`;
+    <section class="band audit-detail" id="audit-detail"><h2>${escapeHtml(foundationT("app.inline.eventDetail"))}</h2><p class="muted-text">${escapeHtml(foundationT("app.inline.selectAnEventToInspectTheRecordedDetails"))}</p></section>`;
 
   document.getElementById("audit-refresh").addEventListener("click", () => loadAuditHistory());
   document.getElementById("audit-search").addEventListener("input", debounce(() => { auditPageState.page = 1; loadAuditHistory(); }, 300));
@@ -13315,7 +13799,7 @@ async function loadAuditHistory() {
     const result = await request(`/api/v1/audit?${params}`);
     count.textContent = foundationT(result.totalCount === 1 ? "app.count.event" : "app.count.events", { count: result.totalCount });
     rows.innerHTML = result.items.length ? result.items.map((event) => `
-      <tr><td>${escapeHtml(formatDateTime(event.happenedAt))}</td><td><strong>${escapeHtml(displaySafeText(event.actorName || foundationT("payments.historicalActorUnavailable"), "USR"))}</strong><br><span class="muted-text">${escapeHtml(auditActorRole(event.actorType))}</span></td><td><strong>${escapeHtml(displaySafeText(auditSummaryText(event), "AUD"))}</strong></td><td>${escapeHtml(displaySafeText(event.recordName || foundationT("payments.relatedRecord"), referencePrefix(event.entityType)))}</td><td>${escapeHtml(auditSectionLabel(event.section))}</td><td><button class="button secondary table-action" type="button" data-audit-detail="${escapeHtml(event.id)}">${escapeHtml(foundationT("app.inline.viewDetails"))}</button><button class="button secondary table-action" type="button" data-audit-source="${escapeHtml(event.id)}">${escapeHtml(foundationT("app.inline.openRecord"))}</button></td></tr>`).join("") : `<tr><td colspan="6">${escapeHtml(foundationT("app.inline.noAuditEventsMatchTheseFilters"))}</td></tr>`;
+      <tr><td><bdi dir="ltr">${escapeHtml(formatDateTime(event.happenedAt))}</bdi></td><td><strong>${escapeHtml(displaySafeText(event.actorName || foundationT("payments.historicalActorUnavailable"), "USR"))}</strong><br><span class="muted-text">${escapeHtml(auditActorRole(event.actorType))}</span></td><td><strong>${escapeHtml(displaySafeText(auditSummaryText(event), "AUD"))}</strong></td><td><bdi dir="auto">${escapeHtml(auditRecordLabel(event))}</bdi></td><td>${escapeHtml(auditSectionLabel(event.section))}</td><td><button class="button secondary table-action" type="button" data-audit-detail="${escapeHtml(event.id)}">${escapeHtml(foundationT("app.inline.viewDetails"))}</button><button class="button secondary table-action" type="button" data-audit-source="${escapeHtml(event.id)}">${escapeHtml(foundationT("app.inline.openRecord"))}</button></td></tr>`).join("") : `<tr><td colspan="6">${escapeHtml(foundationT("app.inline.noAuditEventsMatchTheseFilters"))}</td></tr>`;
     rows.querySelectorAll("[data-audit-detail]").forEach((button) => button.addEventListener("click", () => showAuditDetail(button.dataset.auditDetail)));
     rows.querySelectorAll("[data-audit-source]").forEach((button) => button.addEventListener("click", () => openAuditSource(button.dataset.auditSource)));
     renderAuditPagination(result);
@@ -13346,8 +13830,8 @@ async function showAuditDetail(id) {
   try {
     const event = await request(`/api/v1/audit/${encodeURIComponent(id)}`);
     const changes = Array.isArray(event.changes) ? event.changes : [];
-    const savedValues = changes.length ? `<div class="audit-change-list">${changes.map((change) => `<article class="audit-change"><strong>${escapeHtml(change.field)}</strong>${change.before ? `<span>${escapeHtml(foundationT("audit.was"))}: ${escapeHtml(displaySafeText(change.before, "AUD"))}</span>` : ""}<span>${escapeHtml(foundationT(change.before ? "audit.now" : "audit.saved"))}: ${escapeHtml(displaySafeText(change.after || foundationT("audit.cleared"), "AUD"))}</span></article>`).join("")}</div>` : `<p class="muted-text audit-empty-values">${escapeHtml(foundationT("app.inline.noIndividualFieldValuesWereSavedForThisEvent"))}</p>`;
-    replaceMarkup(detail, `<div class="section-head"><div><p class="eyebrow">${escapeHtml(foundationT("app.recordedActivity"))}</p><h2>${escapeHtml(auditSummaryText(event))}</h2><p class="muted-text">${escapeHtml(formatDateTime(event.happenedAt))} ${escapeHtml(foundationT("app.by"))} ${escapeHtml(event.actorName)}</p></div><button class="button secondary" type="button" id="audit-open-detail-source">${escapeHtml(foundationT("app.openRelatedRecord"))}</button></div><div class="detail-grid"><div><span>${escapeHtml(foundationT("app.record"))}</span><strong>${escapeHtml(event.recordName || foundationT("payments.relatedRecord"))}</strong></div><div><span>${escapeHtml(foundationT("app.performedBy"))}</span><strong>${escapeHtml(event.actorName || foundationT("payments.historicalActorUnavailable"))} · ${escapeHtml(auditActorRole(event.actorType))}</strong></div><div><span>${escapeHtml(foundationT("app.area"))}</span><strong>${escapeHtml(auditSectionLabel(event.section))}</strong></div><div><span>${escapeHtml(foundationT("payments.scope"))}</span><strong>${escapeHtml(event.entityType ? systemValueLabel(event.entityType) : foundationT("app.systemActivity"))}</strong></div><div><span>${escapeHtml(foundationT("app.time"))}</span><strong>${escapeHtml(formatDateTime(event.happenedAt))}</strong></div>${event.stockDeltaApplied == null ? "" : `<div><span>${escapeHtml(foundationT("app.stockChange"))}</span><strong>${escapeHtml(String(event.stockDeltaApplied))}</strong></div>`}</div><section class="audit-saved-values"><h3>${escapeHtml(foundationT("app.savedValues"))}</h3><p class="muted-text">${escapeHtml(foundationT("app.activityValueExplanation"))}</p>${savedValues}</section>`);
+    const savedValues = changes.length ? `<div class="audit-change-list">${changes.map((change) => `<article class="audit-change"><strong>${escapeHtml(auditFieldLabel(change.field))}</strong>${change.before ? `<span>${escapeHtml(foundationT("audit.was"))}: <bdi dir="auto">${escapeHtml(auditChangeValue(event, change.field, change.before))}</bdi></span>` : ""}<span>${escapeHtml(foundationT(change.before ? "audit.now" : "audit.saved"))}: <bdi dir="auto">${escapeHtml(auditChangeValue(event, change.field, change.after || foundationT("audit.cleared")))}</bdi></span></article>`).join("")}</div>` : `<p class="muted-text audit-empty-values">${escapeHtml(foundationT("app.inline.noIndividualFieldValuesWereSavedForThisEvent"))}</p>`;
+    replaceMarkup(detail, `<div class="section-head"><div><p class="eyebrow">${escapeHtml(foundationT("app.recordedActivity"))}</p><h2>${escapeHtml(auditSummaryText(event))}</h2><p class="muted-text"><bdi dir="ltr">${escapeHtml(formatDateTime(event.happenedAt))}</bdi> ${escapeHtml(foundationT("app.by"))} <bdi dir="auto">${escapeHtml(displaySafeText(event.actorName, "USR"))}</bdi></p></div><button class="button secondary" type="button" id="audit-open-detail-source">${escapeHtml(foundationT("app.openRelatedRecord"))}</button></div><div class="detail-grid"><div><span>${escapeHtml(foundationT("app.record"))}</span><strong><bdi dir="auto">${escapeHtml(auditRecordLabel(event))}</bdi></strong></div><div><span>${escapeHtml(foundationT("app.performedBy"))}</span><strong><bdi dir="auto">${escapeHtml(displaySafeText(event.actorName || foundationT("payments.historicalActorUnavailable"), "USR"))}</bdi> · ${escapeHtml(auditActorRole(event.actorType))}</strong></div><div><span>${escapeHtml(foundationT("app.area"))}</span><strong>${escapeHtml(auditSectionLabel(event.section))}</strong></div><div><span>${escapeHtml(foundationT("payments.scope"))}</span><strong>${escapeHtml(event.entityType ? auditEntityLabel(event.entityType) : foundationT("app.systemActivity"))}</strong></div><div><span>${escapeHtml(foundationT("app.time"))}</span><strong><bdi dir="ltr">${escapeHtml(formatDateTime(event.happenedAt))}</bdi></strong></div>${event.stockDeltaApplied == null ? "" : `<div><span>${escapeHtml(foundationT("app.stockChange"))}</span><strong>${escapeHtml(String(event.stockDeltaApplied))}</strong></div>`}</div><section class="audit-saved-values"><h3>${escapeHtml(foundationT("app.savedValues"))}</h3><p class="muted-text">${escapeHtml(foundationT("app.activityValueExplanation"))}</p>${savedValues}</section>`);
     document.getElementById("audit-open-detail-source")?.addEventListener("click", () => openAuditSource(event.id));
   } catch (exception) {
     detail.innerHTML = `<h2>${escapeHtml(foundationT("app.inline.eventDetail"))}</h2><p class="form-error">${escapeHtml(getFriendlyWorkspaceError(exception))}</p>`;
@@ -13355,21 +13839,126 @@ async function showAuditDetail(id) {
 }
 
 function auditSummaryFallback(event) {
-  return `${String(event.action || "Changed").replace(/([a-z])([A-Z])/g, "$1 $2")} ${String(event.entityType || "record").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()}.`;
+  return `${String(event.action || "Changed")} ${String(event.entityType || "record")}.`;
 }
 
 function auditSummaryText(event) {
   const summary = String(event.summary || auditSummaryFallback(event));
   const employeeCreated = summary.match(/^Created employee account (.+)\.$/);
   if (employeeCreated && currentLanguage === "ar") {
-    return foundationT("audit.employeeCreated", { employee: employeeCreated[1] });
+    return foundationT("audit.employeeCreated", { employee: isolateBidi(employeeCreated[1]) });
   }
-  return currentLanguage === "ar" ? (arabicTranslations[summary] || summary) : summary;
+  if (currentLanguage !== "ar") return summary;
+  const translated = arabicTranslations[summary];
+  if (translated) return translated;
+  return foundationT("audit.summary.generic", {
+    action: auditActionLabel(event.action),
+    entity: auditEntityLabel(event.entityType)
+  });
+}
+
+function auditActionLabel(action) {
+  const value = String(action || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
+  const key = /creat|add|register|initializ/.test(value) ? "audit.action.created"
+    : /approv/.test(value) ? "audit.action.approved"
+      : /confirm|accept|post/.test(value) ? "audit.action.confirmed"
+      : /reject|declin/.test(value) ? "audit.action.rejected"
+        : /delet|remov/.test(value) ? "audit.action.deleted"
+          : /cancel/.test(value) ? "audit.action.cancelled"
+            : /submit|request/.test(value) ? "audit.action.submitted"
+              : /resolv|close/.test(value) ? "audit.action.resolved"
+                : /assign|transfer|reassign/.test(value) ? "audit.action.assigned"
+                  : /deactiv/.test(value) ? "audit.action.deactivated"
+                    : /reactiv/.test(value) ? "audit.action.reactivated"
+                      : /export|download/.test(value) ? "audit.action.exported"
+                        : "audit.action.updated";
+  return foundationT(key);
+}
+
+function auditEntityLabel(entityType) {
+  const keys = { user: "audit.entity.employee", employee: "audit.entity.employee", product: "app.product", sku: "app.sku", brand: "app.catalogBrand", category: "app.catalogCategory", operation: "navigation.operations", payment: "navigation.payments", paymentlog: "navigation.payments", supplyshipment: "audit.entity.supplyShipment", inventoryreceipt: "audit.entity.inventoryReceipt", stocktake: "navigation.stocktake", stocktakesession: "navigation.stocktake", shopifywebhookevent: "routes.integrations.title", shopifyevent: "routes.integrations.title", merchant: "customer.merchant", inventorybatch: "notifications.action.inventoryBatch", stockbalance: "app.inline.stockBalance", location: "app.inline.location", notification: "routes.notifications.title", export: "navigation.reports", skuvariant: "app.sku" };
+  const key = keys[String(entityType || "").replace(/[^a-z0-9]/gi, "").toLowerCase()];
+  return key ? foundationT(key) : (currentLanguage === "ar" ? foundationT("audit.entity.record") : humanizeSystemName(entityType) || foundationT("audit.entity.record"));
+}
+
+function auditRecordLabel(event) {
+  const raw = String(event?.recordName || "").trim();
+  if (!raw || uuidPattern.test(raw)) return contextualReference({ businessReference: raw, prefix: referencePrefix(event?.entityType), language: currentLanguage });
+  if (currentLanguage === "ar") {
+    const entity = String(event?.entityType || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
+    const generatedLabels = {
+      user: ["employee account", "audit.entity.employee"],
+      merchant: ["merchant", "customer.merchant"],
+      representative: ["representative", "audit.entity.representative"],
+      operation: ["operation", "audit.entity.operation"],
+      payment: ["payment", "audit.entity.payment"],
+      paymentlog: ["payment", "audit.entity.payment"],
+      supplyshipment: ["shipment", "audit.entity.supplyShipment"],
+      stocktake: ["stocktake", "audit.entity.stocktake"],
+      stocktakesession: ["stocktake", "audit.entity.stocktake"],
+      inventoryreceipt: ["inventory receipt", "audit.entity.inventoryReceipt"],
+      notification: ["notification", "audit.entity.notification"],
+      shopifywebhookevent: ["shopify event", "audit.entity.shopifyEvent"],
+      sku: ["sku", "audit.entity.sku"],
+      product: ["product", "app.product"],
+      brand: ["brand", "app.catalogBrand"],
+      category: ["category", "app.catalogCategory"]
+    };
+    const [generatedPrefix, labelKey] = generatedLabels[entity] || [];
+    if (generatedPrefix && labelKey) {
+      const match = raw.match(/\s+((?:USR|OP|PAY|SUP|STK|NTF|SKU|PRD|BRD|CAT|MER|REP|BAT|LOC|AUD)-[A-Z0-9-]+)$/i);
+      if (raw.toLowerCase() === generatedPrefix || (match && raw.slice(0, match.index).trim().toLowerCase() === generatedPrefix)) {
+        const reference = match?.[1] || "";
+        return [foundationT(labelKey), reference ? isolateBidi(displaySafeText(reference, referencePrefix(event?.entityType))) : ""].filter(Boolean).join(" ");
+      }
+    }
+  }
+  return displaySafeText(raw, referencePrefix(event?.entityType));
 }
 
 function auditSectionLabel(section) {
   const keys = { admin: "routes.admin.title", catalog: "routes.catalog.title", crm: "routes.crm.title", inventory: "routes.inventory.title", operations: "routes.operations.title", payments: "routes.payments.title", supply: "routes.supply.title", stocktakes: "routes.stocktakes.title", notifications: "routes.notifications.title", integrations: "routes.integrations.title", reports: "routes.reports.title", dashboard: "app.inline.system" };
   return foundationT(keys[String(section || "").toLowerCase()] || "app.inline.system");
+}
+
+function auditFieldLabel(field) {
+  const raw = String(field || "").trim();
+  const keys = { name: "audit.field.name", fullname: "app.inline.fullName", username: "app.username", role: "app.catalogRole", status: "payments.status", businesstype: "payments.businessType", email: "payments.email", phone: "payments.phone", locationid: "app.inline.warehouseLocation", locationname: "app.inline.warehouseLocation", englishname: "audit.field.englishName", arabicname: "audit.field.arabicName", isactive: "audit.field.active", operationnumber: "payments.operationNumber", reference: "payments.reference", stockbalance: "audit.field.stockBalance" };
+  const key = keys[raw.replace(/[^a-z0-9]/gi, "").toLowerCase()];
+  if (key) return foundationT(key);
+  const words = humanizeSystemName(raw);
+  if (currentLanguage === "ar") return foundationT("audit.field.details");
+  return words || foundationT("audit.field.details");
+}
+
+function auditChangeValue(event, field, value) {
+  const raw = String(value ?? "");
+  const name = String(field || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
+  const entity = String(event?.entityType || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
+  if (name === "businesstype") return crmValueLabel(raw);
+  if (name === "role" || name === "actortype") return roleLabel(raw);
+  if (name === "operationtype") return operationTypeLabel(raw);
+  if (name === "channel") return notificationChannelLabel(raw);
+  if (name === "producttype") return stockSystemValueLabel(raw, "productType");
+  if (name === "sellmode") return stockSystemValueLabel(raw, "sellMode");
+  if (name === "locationtype") return stockSystemValueLabel(raw, "locationType");
+  if (name === "expirytype") return stockSystemValueLabel(raw, "expiryType");
+  if (name === "durationunit") return stockSystemValueLabel(raw, "duration");
+  if (name === "transactiontype") return stockSystemValueLabel(raw, "transaction");
+  if (name === "status") {
+    if (entity === "operation") return operationStatusLabel(raw);
+    if (["supplyshipment", "stocktake", "stocktakesession", "inventoryreceipt"].includes(entity)) return stockSystemValueLabel(raw, "status");
+    if (["user", "merchant"].includes(entity) && ["Active", "Inactive"].includes(raw)) return crmValueLabel(raw);
+    if (["shopifywebhookevent", "shopifyevent"].includes(entity)) {
+      const statusKeys = { RequiresAttention: "app.inline.needsReview", Queued: "app.inline.queued", Processing: "app.inline.processing", Retrying: "app.inline.retrying", Resolved: "app.inline.resolved", Succeeded: "app.inline.succeeded", Imported: "app.inline.imported" };
+      return statusKeys[raw] ? foundationT(statusKeys[raw]) : companyValueLabel(raw, "shopify.unknownStatus");
+    }
+  }
+  const controlledFields = new Set(["status", "type", "action", "entitytype", "verificationmode", "direction", "mode", "wearcycle", "sellmode", "producttype", "locationtype", "expirytype", "durationunit", "transactiontype"]);
+  if (controlledFields.has(name)) {
+    return currentLanguage === "ar" ? foundationT("audit.unknownControlledValue") : humanizeSystemName(raw) || foundationT("audit.unknownControlledValue");
+  }
+  return displaySafeText(raw, "AUD");
 }
 
 function auditActorRole(actorType) {
@@ -13394,7 +13983,7 @@ async function renderShopifyIntegration() {
     ${pageIntro({
       eyebrow: "Online intake",
       title: "Shopify intake desk",
-      body: "Review online orders, repair mappings, and resolve exceptions before they reach warehouse fulfillment.",
+      body: "Review online orders, fix product links, and resolve exceptions before warehouse fulfillment.",
       metrics: `${scenarioCard("Receiver", "Checking", "status-muted", "shopify-receiver-state")}${scenarioCard("Queued", "—", "status-muted", "shopify-queue-queued")}${scenarioCard("Needs review", "—", "status-muted", "shopify-queue-attention")}`
     })}
     <section class="integration-command-band">
@@ -13548,7 +14137,7 @@ async function loadShopifyReconciliation() {
     shopifyReconciliationAvailable = state.available === true;
     const statusLabel = state.available === false
       ? foundationT("shopify.unavailable")
-      : (state.status ? systemValueLabel(state.status) : foundationT("shopify.notScheduled"));
+      : (state.status ? companyValueLabel(state.status, "shopify.unknownStatus") : foundationT("shopify.notScheduled"));
     replaceMarkup(target, `<div class="shopify-reconciliation-facts">
       ${shopifyFact("shopify.status", statusLabel)}
       ${shopifyFact("shopify.enabled", state.enabled ? foundationT("shopify.yes") : foundationT("shopify.no"))}
@@ -13641,7 +14230,7 @@ const shopifyVariantRows = new Map();
 
 function shopifyMappingStatusLabel(status) {
   const keys = { Linked: "shopify.linked", Active: "shopify.linked", Unresolved: "shopify.unresolved", Conflict: "shopify.conflict", CodeConflict: "shopify.conflict" };
-  return keys[status] ? foundationT(keys[status]) : systemValueLabel(status);
+  return keys[status] ? foundationT(keys[status]) : companyValueLabel(status, "shopify.unknownStatus");
 }
 
 function openShopifyMappingEditor(rowKey) {
@@ -13747,24 +14336,37 @@ function renderShopifyEvent(event) {
     Legacy: "shopify.legacyTrust",
     TemporaryLegacy: "shopify.legacyTrust"
   }[event.verificationMode];
-  const trust = trustKey ? foundationT(trustKey) : (event.verificationMode ? systemValueLabel(event.verificationMode) : foundationT("shopify.notAvailable"));
+  const trust = trustKey ? foundationT(trustKey) : (event.verificationMode ? companyValueLabel(event.verificationMode, "shopify.unknownValue") : foundationT("shopify.notAvailable"));
   const statusKeys = { RequiresAttention: "app.inline.needsReview", Queued: "app.inline.queued", Processing: "app.inline.processing", Retrying: "app.inline.retrying", Resolved: "app.inline.resolved", Succeeded: "app.inline.succeeded", Imported: "app.inline.imported" };
-  const visibleStatus = statusKeys[event.status] ? foundationT(statusKeys[event.status]) : systemValueLabel(event.status);
-  return `<article class="integration-event-card"><div class="integration-event-main"><div><div class="notification-title-row"><span class="status-pill ${statusClass}">${escapeHtml(visibleStatus)}</span><strong>${escapeHtml(event.topic)}</strong><span class="muted-text">${escapeHtml(formatDateTime(event.receivedAt))}</span></div><p>${escapeHtml(shopifyEventDetail(event.detail || "Delivery accepted for processing."))}</p></div><div class="integration-event-actions">${event.operationId ? `<a class="button secondary table-action" href="#/operations">${escapeHtml(foundationT("app.openOperation"))}${event.shopifyOrderId ? ` · Shopify ${escapeHtml(event.shopifyOrderId)}` : ""}</a>` : ""}${actions}</div></div><dl class="integration-event-facts"><div><dt>${escapeHtml(foundationT("app.trust"))}</dt><dd>${escapeHtml(uiText(trust))}</dd></div><div><dt>${escapeHtml(foundationT("payments.order"))}</dt><dd>${escapeHtml(event.shopifyOrderId || foundationT("app.notParsed"))}</dd></div><div><dt>${escapeHtml(foundationT("app.store"))}</dt><dd>${escapeHtml(event.shopDomain)}</dd></div><div><dt>${escapeHtml(foundationT("app.attempts"))}</dt><dd>${escapeHtml(event.attemptCount)}</dd></div><div><dt>${escapeHtml(foundationT("shopify.nextAttempt"))}</dt><dd>${escapeHtml(event.nextAttemptAt ? formatDateTime(event.nextAttemptAt) : foundationT("shopify.notScheduled"))}</dd></div><div><dt>${escapeHtml(foundationT("app.payload"))}</dt><dd>${event.payloadAvailable ? escapeHtml(foundationT("app.retainedSecurely")) : escapeHtml(foundationT("app.retentionExpired"))}</dd></div>${event.resolutionNote ? `<div><dt>${escapeHtml(foundationT("app.resolution"))}</dt><dd>${escapeHtml(event.resolutionNote)}</dd></div>` : ""}</dl></article>`;
+  const visibleStatus = statusKeys[event.status] ? foundationT(statusKeys[event.status]) : companyValueLabel(event.status, "shopify.unknownStatus");
+  return `<article class="integration-event-card"><div class="integration-event-main"><div><div class="notification-title-row"><span class="status-pill ${statusClass}">${escapeHtml(visibleStatus)}</span><strong>${escapeHtml(shopifyEventTopicLabel(event.topic))}</strong><span class="muted-text"><bdi dir="ltr">${escapeHtml(formatDateTime(event.receivedAt))}</bdi></span></div><p dir="auto">${escapeHtml(shopifyEventDetail(event.detail || "Delivery accepted for processing."))}</p></div><div class="integration-event-actions">${event.operationId ? `<a class="button secondary table-action" href="#/operations">${escapeHtml(foundationT("app.openOperation"))}${event.shopifyOrderId ? ` · <bdi dir="ltr">Shopify ${escapeHtml(event.shopifyOrderId)}</bdi>` : ""}</a>` : ""}${actions}</div></div><dl class="integration-event-facts"><div><dt>${escapeHtml(foundationT("app.trust"))}</dt><dd>${escapeHtml(trust)}</dd></div><div><dt>${escapeHtml(foundationT("payments.order"))}</dt><dd><bdi dir="ltr">${escapeHtml(event.shopifyOrderId || foundationT("app.notParsed"))}</bdi></dd></div><div><dt>${escapeHtml(foundationT("app.store"))}</dt><dd><bdi dir="auto">${escapeHtml(event.shopDomain)}</bdi></dd></div><div><dt>${escapeHtml(foundationT("app.attempts"))}</dt><dd>${escapeHtml(event.attemptCount)}</dd></div><div><dt>${escapeHtml(foundationT("shopify.nextAttempt"))}</dt><dd><bdi dir="ltr">${escapeHtml(event.nextAttemptAt ? formatDateTime(event.nextAttemptAt) : foundationT("shopify.notScheduled"))}</bdi></dd></div><div><dt>${escapeHtml(foundationT("app.payload"))}</dt><dd>${event.payloadAvailable ? escapeHtml(foundationT("app.retainedSecurely")) : escapeHtml(foundationT("app.retentionExpired"))}</dd></div>${event.resolutionNote ? `<div><dt>${escapeHtml(foundationT("app.resolution"))}</dt><dd dir="auto">${escapeHtml(event.resolutionNote)}</dd></div>` : ""}</dl></article>`;
 }
 
 function shopifyEventDetail(detail) {
   const value = String(detail || "").trim();
   if (/^Shopify order was imported as an unallocated draft\.$/i.test(value)) return foundationT("shopify.eventImportedDraft");
   const commercialChange = value.match(/^Shopify order (.+?) changed its commercial totals after import; review the order before any dispatch\.$/i);
-  if (commercialChange) return foundationT("shopify.eventCommercialChange", { order: commercialChange[1] });
+  if (commercialChange) return foundationT("shopify.eventCommercialChange", { order: isolateBidi(commercialChange[1]) });
   const inactiveSku = value.match(/^Shopify order (.+?) cannot be imported: Line (\d+) SKU '([^']+)' is not an active Lensee SKU\./i);
-  if (inactiveSku) return foundationT("shopify.eventSkuInactive", { order: inactiveSku[1], line: inactiveSku[2], sku: inactiveSku[3] });
+  if (inactiveSku) return foundationT("shopify.eventSkuInactive", { order: isolateBidi(inactiveSku[1]), line: inactiveSku[2], sku: isolateBidi(inactiveSku[3]) });
   const duplicateSku = value.match(/^Shopify order (.+?) cannot be imported: Line (\d+) SKU '([^']+)' matches multiple Lensee SKUs when compared without case\./i);
-  if (duplicateSku) return foundationT("shopify.eventSkuDuplicate", { order: duplicateSku[1], line: duplicateSku[2], sku: duplicateSku[3] });
+  if (duplicateSku) return foundationT("shopify.eventSkuDuplicate", { order: isolateBidi(duplicateSku[1]), line: duplicateSku[2], sku: isolateBidi(duplicateSku[3]) });
   const changedVariantSku = value.match(/^Shopify order (.+?) cannot be imported: Line (\d+) Shopify variant '([^']+)' now carries a different copied SKU than its remembered link/i);
   if (changedVariantSku) return foundationT("shopify.eventVariantSkuChanged", { order: changedVariantSku[1], line: changedVariantSku[2] });
-  return uiText(value);
+  const translated = uiText(value);
+  return currentLanguage === "ar" && translated === value ? foundationT("shopify.eventNeedsReview") : translated;
+}
+
+function shopifyEventTopicLabel(topic) {
+  const keys = {
+    "orders/create": "shopify.topic.orderCreated", "orders/updated": "shopify.topic.orderUpdated",
+    "orders/cancelled": "shopify.topic.orderCancelled", "orders/fulfilled": "shopify.topic.orderFulfilled",
+    "orders/paid": "shopify.topic.orderPaid", "orders/edited": "shopify.topic.orderEdited",
+    "orders/delete": "shopify.topic.orderDeleted", "refunds/create": "shopify.topic.refundCreated",
+    "app/uninstalled": "shopify.topic.appUninstalled"
+  };
+  const key = keys[String(topic || "").trim().toLowerCase()];
+  return key ? foundationT(key) : (currentLanguage === "ar" ? foundationT("shopify.topic.unknown") : humanizeSystemName(topic) || foundationT("shopify.topic.unknown"));
 }
 
 async function retryShopifyEvent(id) {
@@ -13912,11 +14514,15 @@ async function copyShopifySku(sku) {
 }
 
 function formatPackHint(product) {
-  const sellMode = product.sellMode ? systemValueLabel(product.sellMode) : foundationT("app.catalogPack");
+  const sellMode = product.sellMode
+    ? (currentLanguage === "ar" ? stockSystemValueLabel(product.sellMode, "sellMode") : systemValueLabel(product.sellMode))
+    : foundationT("app.catalogPack");
   const pieces = foundationT("app.inline.pieces");
   return product.piecesPerPack
     ? `${escapeHtml(sellMode)} / ${escapeHtml(product.piecesPerPack)} ${escapeHtml(pieces)}`
-    : escapeHtml(product.sellMode ? systemValueLabel(product.sellMode) : "-");
+    : escapeHtml(product.sellMode
+      ? (currentLanguage === "ar" ? stockSystemValueLabel(product.sellMode, "sellMode") : systemValueLabel(product.sellMode))
+      : "-");
 }
 
 function formatPower(sku) {

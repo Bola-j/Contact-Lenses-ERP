@@ -7,6 +7,7 @@ export default Object.freeze({
   "common.loading": "جارٍ التحميل",
   "common.refresh": "تحديث",
   "common.unknown": "غير معروف",
+  "common.backToTop": "العودة لأعلى الصفحة",
   "navigation.dashboard": "لوحة التحكم",
   "navigation.primary": "التنقل الرئيسي",
   "navigation.open": "فتح قائمة التنقل",
@@ -14,16 +15,17 @@ export default Object.freeze({
   "navigation.catalog": "الكتالوج",
   "navigation.inventory": "المخزون",
   "navigation.supply": "التوريد",
-  "navigation.crm": "عميل و شركة",
+  "navigation.crm": "إدارة التجار",
   "navigation.operations": "العمليات",
   "navigation.payments": "المدفوعات",
   "navigation.notifications": "التنبيهات",
   "navigation.reports": "التقارير",
   "navigation.stocktake": "الجرد",
+  "navigation.pageSections": "أقسام الصفحة",
   "navigation.dailyWork": "العمل اليومي",
-  "navigation.money": "الماليات",
-  "navigation.stock": "المخزون",
-  "navigation.oversight": "المتابعة والإدارة",
+  "navigation.money": "المالية والتقارير",
+  "navigation.stock": "المخزون والكتالوج",
+  "navigation.oversight": "إدارة الشركة",
   "navigation.inventoryReceipt": "إيصال مخزون (بضائع موجودة)",
   "navigation.admin": "إدارة النظام",
   "navigation.audit": "سجل التدقيق",
@@ -38,16 +40,16 @@ export default Object.freeze({
   "routes.inventory.label": "المخزون",
   "routes.supply.title": "التوريد",
   "routes.supply.label": "التوريد",
-  "routes.crm.title": "عميل و شركة",
-  "routes.crm.label": "عميل و شركة",
+  "routes.crm.title": "إدارة التجار",
+  "routes.crm.label": "إدارة التجار",
   "routes.operations.title": "العمليات",
   "routes.operations.label": "العمليات",
   "routes.payments.title": "المدفوعات",
   "routes.payments.label": "المدفوعات",
-  "routes.notifications.title": "الإشعارات",
-  "routes.notifications.label": "الإشعارات",
-  "routes.integrations.title": "استلام الطلبات الإلكترونية",
-  "routes.integrations.label": "استلام الطلبات الإلكترونية",
+  "routes.notifications.title": "التنبيهات",
+  "routes.notifications.label": "التنبيهات",
+  "routes.integrations.title": "طلبات Shopify",
+  "routes.integrations.label": "طلبات Shopify",
   "routes.reports.title": "التقارير",
   "routes.reports.label": "التقارير",
   "routes.stocktakes.title": "جرد المخزون",
@@ -1063,6 +1065,9 @@ export default Object.freeze({
   ,"app.inline.completeSkuFields": "أدخل اللون والمقاس والعبوة"
   ,"app.inline.packageExample": "علبة أو قارورة"
   ,"app.inline.packageSuggestions": "اقتراحات شكل أو حجم العبوة"
+  ,"app.inline.packageBox": "علبة"
+  ,"app.inline.packageVial": "قارورة"
+  ,"app.inline.packageBottle": "زجاجة"
   ,"app.inline.powerSign": "إشارة مقاس العدسة"
   ,"app.inline.powerValue": "قيمة مقاس العدسة"
   ,"app.inline.color": "اللون"
@@ -1896,4 +1901,192 @@ export default Object.freeze({
   ,"app.inline.confirmReturn": "تأكيد المرتجع"
   ,"app.inline.cancelReturn": "إلغاء المرتجع"
   ,"common.edit": "تعديل"
+  ,"stock.values.status.draft": "مسودة"
+  ,"stock.values.status.arrived": "وصلت إلى المخزن"
+  ,"stock.values.status.partiallyReceived": "تم استلام جزء من الشحنة"
+  ,"stock.values.status.received": "تم استلام الشحنة"
+  ,"stock.values.status.confirmed": "تم التأكيد"
+  ,"stock.values.status.cancelled": "ملغاة"
+  ,"stock.values.status.active": "نشط"
+  ,"stock.values.status.inactive": "غير نشط"
+  ,"stock.values.reason.expired": "منتهية الصلاحية"
+  ,"stock.values.unknownStatus": "حالة غير معروفة"
+  ,"stock.values.unknownTransactionType": "نوع حركة مخزون غير معروف"
+  ,"stock.values.unknownSupplyAction": "إجراء توريد غير معروف"
+  ,"stock.values.unknownReason": "سبب غير معروف"
+  ,"stock.values.unknownProductType": "نوع المنتج غير معروف"
+  ,"stock.values.unknownLocationType": "نوع الموقع غير معروف"
+  ,"stock.values.unknownSellMode": "طريقة البيع غير معروفة"
+  ,"stock.values.unknownExpiryType": "نوع الصلاحية غير معروف"
+  ,"stock.values.unknown": "قيمة غير معروفة"
+  ,"stock.values.unknownCategory": "فئة غير متاحة"
+  ,"stock.values.unknownProduct": "منتج غير متاح"
+  ,"stock.values.unknownOperation": "عملية استلام غير متاحة"
+  ,"stock.values.productType.lens": "عدسة"
+  ,"stock.values.productType.solution": "محلول عدسات"
+  ,"stock.values.sellMode.singlePiece": "بيع القطعة الواحدة"
+  ,"stock.values.sellMode.sealedPackOnly": "بيع العبوات المغلقة فقط"
+  ,"stock.values.sellMode.both": "بيع القطعة أو العبوة"
+  ,"stock.values.expiryType.batch": "متابعة الصلاحية حسب الدفعة"
+  ,"stock.values.expiryType.none": "بدون تتبع للصلاحية"
+  ,"stock.values.duration.daily": "يوميًا"
+  ,"stock.values.duration.monthly": "شهريًا"
+  ,"stock.values.duration.annual": "سنويًا"
+  ,"stock.values.unknownDuration": "مدة غير معروفة"
+  ,"stock.values.locationType.mainWarehouse": "المخزن الرئيسي"
+  ,"stock.values.locationType.subWarehouse": "مخزن فرعي"
+  ,"stock.values.locationType.retail": "نقطة بيع"
+  ,"stock.values.locationType.online": "المتجر الإلكتروني"
+  ,"stock.values.transaction.receipt": "استلام مخزون"
+  ,"stock.values.transaction.sale": "بيع"
+  ,"stock.values.transaction.reserveInWarehouse": "حجز في المخزن"
+  ,"stock.values.transaction.reserveWithRep": "حجز لدى المندوب"
+  ,"stock.values.transaction.reserveReleaseInWarehouse": "فك الحجز من المخزن"
+  ,"stock.values.transaction.reserveReleaseWithRep": "فك الحجز لدى المندوب"
+  ,"stock.values.transaction.writeOff": "شطب من المخزون"
+  ,"stock.values.transaction.supplyOut": "صرف للتحويل المخزني"
+  ,"stock.values.transaction.supplyIn": "شحنة توريد"
+  ,"stock.values.transaction.stocktakeAdjustment": "تسوية الجرد"
+  ,"stock.values.transaction.changeOut": "صرف للاستبدال"
+  ,"stock.values.transaction.changeIn": "استلام ضمن الاستبدال"
+  ,"stock.values.transaction.returnIn": "استلام مرتجع"
+  ,"stock.values.transaction.returnRestore": "إعادة المرتجع إلى المخزون"
+  ,"stock.values.transaction.packOpen": "فتح عبوة لصرف القطع"
+  ,"stock.values.transaction.quarantineIn": "عزل المخزون"
+  ,"stock.values.transaction.quarantineRelease": "إخراج المخزون من العزل"
+  ,"stock.values.transaction.quarantineWriteOff": "شطب المخزون المعزول"
+  ,"stock.values.supplyAction.create": "إنشاء الشحنة"
+  ,"stock.values.supplyAction.update": "تعديل بيانات الشحنة"
+  ,"stock.values.supplyAction.arrivalConfirm": "تأكيد وصول الشحنة"
+  ,"stock.values.supplyAction.receivingSessionCreate": "بدء جلسة الاستلام"
+  ,"stock.values.supplyAction.receivingSessionConfirm": "اعتماد جلسة الاستلام"
+  ,"stock.values.supplyAction.cancel": "إلغاء الشحنة"
+  ,"stock.values.supplyAction.supplyPaymentCreate": "إنشاء مسودة دفعة للتوريد"
+  ,"stock.values.supplySummary.ordered": "تم تسجيل طلب الشحنة. تُدار تفاصيلها المالية في قسم المالية."
+  ,"stock.values.supplySummary.arrivalConfirmed": "تم تأكيد وصول الشحنة. المخزون بانتظار الاستلام الفعلي."
+  ,"stock.values.supplySummary.seedReceived": "تم استلام {count} صنفًا ضمن تهيئة البيانات."
+  ,"stock.values.supplySummary.paymentDraftCreated": "تم إنشاء مسودة دفعة التوريد."
+  ,"stock.values.supplySummary.receivingSessionCreated": "تم بدء جلسة الاستلام الفعلي للشحنة."
+  ,"stock.values.supplySummary.physicalReceiptPosted": "تم تسجيل الاستلام الفعلي ضمن العملية {operation}."
+  ,"stock.values.supplySummary.cancelled": "تم إلغاء مسودة الشحنة. سبب الإلغاء: {reason}"
+  ,"shortcuts.filtersAndLocations": "الفلاتر والمواقع"
+  ,"shortcuts.replenishment": "إعادة التزويد"
+  ,"shortcuts.productDetails": "تفاصيل المنتج"
+  ,"shortcuts.categoriesBrands": "التصنيفات والعلامات التجارية"
+  ,"shortcuts.shipmentDetails": "تفاصيل الشحنة"
+  ,"shortcuts.sessions": "الجلسات"
+  ,"shortcuts.sessionDetails": "تفاصيل الجلسة"
+  ,"admin.status.active": "نشط"
+  ,"admin.status.inactive": "غير نشط"
+  ,"admin.unknownRole": "دور غير معروف"
+  ,"crm.unknownValue": "قيمة نشاط غير معروفة"
+  ,"operations.status.approved": "معتمدة"
+  ,"operations.status.unknown": "حالة عملية غير معروفة"
+  ,"operations.type.unknown": "نوع عملية غير معروف"
+  ,"audit.action.created": "إنشاء"
+  ,"audit.action.changed": "تعديل"
+  ,"audit.action.updated": "تعديل"
+  ,"audit.action.confirmed": "تأكيد"
+  ,"audit.action.approved": "اعتماد"
+  ,"audit.action.rejected": "رفض"
+  ,"audit.action.deleted": "حذف"
+  ,"audit.action.deactivated": "تعطيل"
+  ,"audit.action.reactivated": "إعادة تفعيل"
+  ,"audit.action.submitted": "إرسال"
+  ,"audit.action.resolved": "معالجة"
+  ,"audit.action.exported": "تصدير"
+  ,"audit.action.assigned": "إسناد"
+  ,"audit.action.cancelled": "إلغاء"
+  ,"audit.entity.employee": "حساب موظف"
+  ,"audit.entity.record": "سجل"
+  ,"audit.summary.generic": "تم {action} {entity}."
+  ,"audit.field.details": "تفاصيل السجل"
+  ,"audit.field.name": "الاسم"
+  ,"audit.field.englishName": "الاسم بالإنجليزية"
+  ,"audit.field.arabicName": "الاسم بالعربية"
+  ,"audit.field.active": "حالة التفعيل"
+  ,"audit.field.stockBalance": "رصيد المخزون"
+  ,"notifications.type.replenishment": "تحديث إعادة التزويد"
+  ,"notifications.type.returnApproval": "مراجعة مرتجع"
+  ,"notifications.type.lowMainStock": "انخفاض مخزون المخزن الرئيسي"
+  ,"notifications.type.unknown": "نوع تنبيه غير معروف"
+  ,"notifications.unknownChannel": "قناة غير معروفة"
+  ,"notifications.unknownReferenceType": "سجل مرتبط"
+  ,"notifications.channel.inApp": "داخل التطبيق"
+  ,"notifications.channel.email": "البريد الإلكتروني"
+  ,"notifications.channel.push": "إشعار فوري"
+  ,"notifications.channel.system": "النظام"
+  ,"notifications.channel.dashboard": "لوحة التحكم"
+  ,"notifications.referenceType.stockBalance": "رصيد المخزون"
+  ,"notifications.referenceType.inventoryBatch": "دفعة مخزون"
+  ,"notifications.referenceType.payment": "سجل الدفع"
+  ,"notifications.referenceType.operation": "العملية"
+  ,"notifications.referenceType.stocktake": "جلسة الجرد"
+  ,"notifications.referenceType.shipment": "شحنة التوريد"
+  ,"notifications.referenceType.merchant": "التاجر"
+  ,"notifications.referenceType.merchantRecall": "استدعاء دفعة تاجر"
+  ,"notifications.referenceType.export": "سجل التصدير"
+  ,"notifications.referenceTitle.weeklyPaymentSummary": "ملخص أسبوعي للمدفوعات المفتوحة"
+  ,"notifications.message.reviewRecord": "افتح السجل المرتبط لمراجعة هذا التحديث."
+  ,"notifications.message.lowStock": "مخزون منخفض في {location}: يتوفر {available} عبوة من {sku} مقابل حد مستهدف قدره {target} عبوة، والعجز {shortage} عبوة. راجع حد المخزون وإعادة التزويد."
+  ,"notifications.message.expiry": "تنبيه صلاحية في {location}: الصنف {sku} من التشغيلة {lot}، وعددها {quantity} عبوة، {state} بتاريخ {date}. راجع التشغيلة قبل البيع أو التحويل."
+  ,"notifications.message.unresolvedOperation": "العملية {operation} من نوع {type} ما زالت {status} منذ {hours} ساعة. راجعها وانقلها إلى الخطوة التالية."
+  ,"notifications.message.unresolvedOperationNoType": "العملية {operation} ما زالت {status} منذ {hours} ساعة. راجعها وانقلها إلى الخطوة التالية."
+  ,"notifications.message.replenishmentDraft": "أُنشئت عملية إعادة التزويد {operation} كمسودة. راجع التحويل المخزني واعتمده."
+  ,"notifications.message.replenishmentStage": "حالة عملية إعادة التزويد {operation}: {status}. {guidance}"
+  ,"notifications.message.merchantRecall": "استلم التاجر {merchant} كمية {quantity} من التشغيلة {lot} التي تنتهي صلاحيتها في {date}. حالة التشغيلة: {state}. أكّد الكمية الفعلية قبل بدء المرتجع."
+  ,"notifications.expiryState.expired": "منتهية الصلاحية"
+  ,"notifications.expiryState.approaching": "قاربت على الانتهاء"
+  ,"notifications.expiryState.unknown": "بحالة صلاحية غير معروفة"
+  ,"notifications.replenishmentGuidance.ship": "على المخزن المصدر شحنها."
+  ,"notifications.replenishmentGuidance.receive": "على المخزن الوجهة استلامها."
+  ,"shopify.unknownValue": "قيمة تكامل غير معروفة"
+  ,"shopify.unknownStatus": "حالة حدث غير معروفة"
+  ,"shopify.eventNeedsReview": "راجع هذا الحدث في مساحة التكامل."
+  ,"shopify.topic.orderCreated": "إنشاء طلب"
+  ,"shopify.topic.orderUpdated": "تحديث طلب"
+  ,"shopify.topic.orderCancelled": "إلغاء طلب"
+  ,"shopify.topic.orderFulfilled": "تجهيز طلب"
+  ,"shopify.topic.orderPaid": "تسجيل سداد الطلب"
+  ,"shopify.topic.orderEdited": "تعديل طلب"
+  ,"shopify.topic.orderDeleted": "حذف طلب"
+  ,"shopify.topic.refundCreated": "إنشاء رد مبلغ"
+  ,"shopify.topic.appUninstalled": "إلغاء تثبيت تطبيق Shopify"
+  ,"shopify.topic.unknown": "حدث في المتجر"
+  ,"operations.message.alertRunMatched": "عثر فحص التنبيهات على {count} عنصر مطابق."
+  ,"operations.message.passwordChanged": "تم تغيير كلمة مرور {username} وتسجيل الخروج من جلساته النشطة."
+  ,"operations.page.title": "إدارة العمليات"
+  ,"operations.page.description": "أنشئ العملية أو عدّلها، وحدد أصناف المخزون، ثم تابعها خلال التأكيد والتنفيذ."
+  ,"operations.page.createAndRevise": "إنشاء العمليات وتعديلها"
+  ,"operations.page.readOnly": "عرض فقط"
+  ,"operations.page.activeQueue": "العمليات النشطة"
+  ,"operations.page.scope": "نطاق الوصول"
+  ,"operations.page.assignedLocation": "الوصول إلى الموقع المعيّن"
+  ,"operations.page.allLocations": "الوصول إلى جميع المواقع المتاحة"
+  ,"onlineIntake.page.title": "طلبات Shopify"
+  ,"onlineIntake.page.description": "راجع الطلبات الإلكترونية، وأصلح ربط الأصناف، وعالج الاستثناءات قبل تنفيذها في المخزن."
+  ,"onlineIntake.page.receiver": "مستقبِل الطلبات"
+  ,"onlineIntake.page.checking": "جارٍ التحقق"
+  ,"audit.page.description": "راجع أنشطة النظام الناجحة حسب المنفذ والوقت والقسم والسجل المرتبط."
+  ,"audit.entity.supplyShipment": "شحنة توريد"
+  ,"audit.entity.inventoryReceipt": "استلام مخزون"
+  ,"audit.entity.representative": "المندوب"
+  ,"audit.entity.operation": "العملية"
+  ,"audit.entity.payment": "المدفوعات"
+  ,"audit.entity.stocktake": "جلسة جرد"
+  ,"audit.entity.notification": "التنبيه"
+  ,"audit.entity.shopifyEvent": "حدث Shopify"
+  ,"audit.entity.sku": "رمز الصنف"
+  ,"audit.unknownControlledValue": "قيمة نظام غير معروفة"
+  ,"app.message.generatedSkuTooLong": "يتجاوز رمز الصنف المُنشأ 100 حرف. اختصر اسم اللون أو العبوة."
+  ,"operations.edit.shopifyDraftReadonly": "بيانات Shopify التجارية للقراءة فقط. اختر الدفعة وتاريخ الصلاحية المطلوبين، ثم نفّذ المسودة."
+  ,"operations.validation.transferPacksOnly": "التحويلات التي تشمل المخزن الرئيسي تُسجّل بالعبوات فقط. عدّل البند المميز."
+  ,"operations.validation.packsOnly": "تُسجّل عملية {type} بالعبوات فقط. عدّل البند المميز."
+  ,"operations.validation.salePricesNonNegative": "لا يمكن أن تكون أسعار البيع والعروض سالبة. يُسمح بالصفر للأصناف المجانية أو المخفضة."
+  ,"operations.version.draftUpdate": "تحديث المسودة"
+  ,"operations.actionUnavailable": "هذا الإجراء غير متاح حاليًا."
+  ,"operations.action.ship": "شحن"
+  ,"operations.action.receive": "استلام"
+  ,"operations.action.complete": "إكمال"
+  ,"admin.accountDeletionBlocked": "لا يمكن حذف هذا الحساب."
 });
