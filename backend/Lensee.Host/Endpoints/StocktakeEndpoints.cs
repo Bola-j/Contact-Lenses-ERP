@@ -151,16 +151,20 @@ public static class StocktakeEndpoints
         }
 
         var duplicateSku = request.Lines
-            .GroupBy(line => new { line.SkuId, LotNumber = NormalizeBlank(line.LotNumber), line.ExpiryDate })
+            .GroupBy(line => new { line.SkuId, line.ExpiryDate })
             .FirstOrDefault(group => group.Count() > 1);
         if (duplicateSku is not null)
         {
-            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Lines)] = ["Each SKU + lot + expiry can appear once per stocktake session."] });
+            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Lines)] = ["Each SKU + expiry can appear once per stocktake session."] });
         }
 
         if (request.Lines.Any(line => line.SkuId == Guid.Empty))
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Lines)] = ["Every stocktake line requires a SKU."] });
+        }
+        if (request.Lines.Any(line => line.ExpiryDate is null))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Lines)] = ["Every stocktake line requires an expiry date."] });
         }
         if (request.Lines.Any(line => line.PhysicalCount < 0 || line.PhysicalPackCount < 0 || line.PhysicalPieceCount < 0))
         {
@@ -207,12 +211,11 @@ public static class StocktakeEndpoints
                 acceptedLines.Clear();
                 foreach (var line in request.Lines)
                 {
-                    var normalizedLot = NormalizeBlank(line.LotNumber);
                     var systemQty = batches
-                        .Where(batch => batch.SkuId == line.SkuId && batch.LotNumber == normalizedLot && batch.ExpiryDate == line.ExpiryDate)
+                        .Where(batch => batch.SkuId == line.SkuId && batch.ExpiryDate == line.ExpiryDate)
                         .Sum(batch => batch.Quantity);
                     var systemPieces = await inventoryDbContext.OpenedPieceLots
-                        .Where(piece => piece.LocationId == session.LocationId && piece.SkuId == line.SkuId && piece.LotNumber == normalizedLot && piece.BatchExpiryDate == line.ExpiryDate)
+                        .Where(piece => piece.LocationId == session.LocationId && piece.SkuId == line.SkuId && piece.BatchExpiryDate == line.ExpiryDate)
                         .SumAsync(piece => (int?)piece.LoosePieceQuantity, cancellationToken) ?? 0;
                     var physicalPacks = line.PhysicalPackCount ?? line.PhysicalCount;
                     var physicalPieces = line.PhysicalPieceCount ?? 0;
@@ -224,7 +227,7 @@ public static class StocktakeEndpoints
                         Id = Guid.NewGuid(),
                         SessionId = session.Id,
                         SkuId = line.SkuId,
-                        LotNumber = normalizedLot,
+                        LotNumber = null,
                         ExpiryDate = line.ExpiryDate,
                         SystemQtyBefore = systemQty,
                         BaselineStockRowVersion = baselineVersions[line.SkuId],
@@ -351,17 +354,52 @@ public static class StocktakeEndpoints
                     var userId = currentUser.UserId ?? Guid.Empty;
                     foreach (var line in session.StocktakeAdjustmentLines.Where(line => line.DeltaPackCount != 0 || line.DeltaPieceCount != 0))
                     {
-                        await ledgerService.AdjustStocktakeBatchAsync(
-                            session.LocationId,
-                            line.SkuId,
-                            line.LotNumber,
-                            line.ExpiryDate,
-                            line.DeltaPackCount,
-                            userId,
-                            session.Id,
-                            cancellationToken);
-                        if (line.DeltaPieceCount != 0)
-                            await ledgerService.AdjustStocktakePiecesAsync(session.LocationId, line.SkuId, line.LotNumber, line.ExpiryDate, line.DeltaPieceCount, userId, session.Id, cancellationToken);
+                        if (line.DeltaPackCount > 0)
+                        {
+                            await ledgerService.AdjustStocktakeBatchAsync(session.LocationId, line.SkuId, null, line.ExpiryDate, line.DeltaPackCount, userId, session.Id, cancellationToken);
+                        }
+                        else if (line.DeltaPackCount < 0)
+                        {
+                            var remaining = -line.DeltaPackCount;
+                            var batches = await inventoryDbContext.InventoryBatches
+                                .Where(batch => batch.LocationId == session.LocationId && batch.SkuId == line.SkuId && batch.ExpiryDate == line.ExpiryDate && batch.Quantity > 0)
+                                .OrderBy(batch => batch.CreatedAt).ThenBy(batch => batch.Id).ToListAsync(cancellationToken);
+                            foreach (var batch in batches)
+                            {
+                                var take = Math.Min(remaining, batch.Quantity);
+                                if (take > 0)
+                                    await ledgerService.AdjustStocktakeBatchAsync(session.LocationId, line.SkuId, batch.LotNumber, line.ExpiryDate, -take, userId, session.Id, cancellationToken);
+                                remaining -= take;
+                                if (remaining == 0) break;
+                            }
+                            if (remaining > 0) throw new InvalidOperationException("Expiry-date stock is insufficient for the stocktake adjustment.");
+                        }
+                        if (line.DeltaPieceCount > 0)
+                        {
+                            var batchLot = await inventoryDbContext.InventoryBatches
+                                .Where(batch => batch.LocationId == session.LocationId && batch.SkuId == line.SkuId && batch.ExpiryDate == line.ExpiryDate)
+                                .OrderBy(batch => batch.CreatedAt).ThenBy(batch => batch.Id)
+                                .Select(batch => batch.LotNumber).FirstOrDefaultAsync(cancellationToken);
+                            await ledgerService.AdjustStocktakePiecesAsync(session.LocationId, line.SkuId, batchLot, line.ExpiryDate, line.DeltaPieceCount, userId, session.Id, cancellationToken);
+                        }
+                        else if (line.DeltaPieceCount < 0)
+                        {
+                            var remaining = -line.DeltaPieceCount;
+                            var pieceLots = await inventoryDbContext.OpenedPieceLots
+                                .Where(piece => piece.LocationId == session.LocationId && piece.SkuId == line.SkuId && piece.BatchExpiryDate == line.ExpiryDate && piece.LoosePieceQuantity > 0)
+                                .GroupBy(piece => piece.LotNumber)
+                                .Select(group => new { LotNumber = group.Key, Quantity = group.Sum(piece => piece.LoosePieceQuantity) })
+                                .OrderBy(group => group.LotNumber).ToListAsync(cancellationToken);
+                            foreach (var pieceLot in pieceLots)
+                            {
+                                var take = Math.Min(remaining, pieceLot.Quantity);
+                                if (take > 0)
+                                    await ledgerService.AdjustStocktakePiecesAsync(session.LocationId, line.SkuId, pieceLot.LotNumber, line.ExpiryDate, -take, userId, session.Id, cancellationToken);
+                                remaining -= take;
+                                if (remaining == 0) break;
+                            }
+                            if (remaining > 0) throw new InvalidOperationException("Expiry-date loose-piece stock is insufficient for the stocktake adjustment.");
+                        }
                     }
 
                     session.Status = Confirmed;

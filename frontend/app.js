@@ -124,7 +124,6 @@ let supplyShipments = [];
 let supplyCurrentDetail = null;
 const supplyReceivingDrafts = new Map();
 const startingSupplyReceivings = new Set();
-let supplyReceivingSharedBatch = "";
 let supplySkuLoadPromise = null;
 let supplySkuSearchIndex = [];
 let supplyEditorLines = [];
@@ -472,7 +471,7 @@ const arabicTranslations = Object.freeze({
   "No matches": "لا توجد نتائج مطابقة",
   "Select product": "اختر المنتج",
   "Select source and SKU": "اختر موقع الصرف ورمز الصنف",
-  "Select batch / expiry": "اختر الدفعة وتاريخ الصلاحية",
+  "Select batch / expiry": "اختر تاريخ الصلاحية",
   "Not required": "غير مطلوب",
   "Loading stock...": "جارٍ تحميل المخزون...",
   "No non-expired stock": "لا يوجد مخزون صالح",
@@ -879,7 +878,7 @@ const arabicTranslations = Object.freeze({
   "Select a source location before choosing stock.": "اختر موقع الصرف قبل اختيار المخزون.",
   "Wholesale sale requires a merchant.": "بيع الجملة يتطلب اختيار تاجر.",
   "Sale line unit price must be greater than zero unless the line is marked as bonus.": "يجب أن يكون سعر الوحدة أكبر من صفر، إلا إذا كان البند مجانيًا.",
-  "Select a batch / expiry for every stock-consuming line.": "اختر دفعة وتاريخ صلاحية لكل بند يخصم من المخزون.",
+  "Select a batch / expiry for every stock-consuming line.": "أدخل تاريخ الصلاحية لكل بند يخصم من المخزون.",
   "Retail installment sales require a registered merchant.": "المبيعات القطاعي بالتقسيط تتطلب اختيار تاجر مسجل.",
   "Reserve is temporarily unavailable.": "الحجز غير متاح مؤقتًا.",
   "Return requires a merchant.": "المرتجع يتطلب اختيار تاجر.",
@@ -1074,7 +1073,7 @@ const arabicTranslations = Object.freeze({
   "Select...": "اختر...",
   "Report": "التقرير",
   "Requested by": "طلبه",
-  "Count physical stock by SKU, lot, and expiry, then confirm reconciliations through the ledger.": "سجّل الجرد الفعلي حسب رمز الصنف ورقم الدفعة وتاريخ الانتهاء، ثم اعتمد فروق الجرد في سجل المخزون.",
+  "Count physical stock by SKU, lot, and expiry, then confirm reconciliations through the ledger.": "سجّل الجرد الفعلي حسب رمز الصنف وتاريخ الانتهاء، ثم اعتمد فروق الجرد في سجل المخزون.",
   "Read-only stocktake review.": "عرض جلسات الجرد دون تعديل.",
   "Session": "الجلسة",
   "Select a session to enter counts or review discrepancies.": "اختر جلسة لإدخال الكميات الفعلية أو مراجعة فروق الجرد.",
@@ -5674,6 +5673,8 @@ function addOperationLine(line = {}, target = null) {
     return;
   }
   const operationType = document.getElementById("op-type")?.value || operationsUiState.operationType;
+  const isSaleOperation = ["WholesaleSale", "RetailSale"].includes(operationType);
+  const isFinancialOperation = isSaleOperation || ["Return", "Change"].includes(operationType);
 
   const model = {
     _clientId: line._clientId || line.operationLineId || createUuid(),
@@ -5726,17 +5727,18 @@ function addOperationLine(line = {}, target = null) {
     <div class="field"><label>${escapeHtml(foundationT("app.inline.package"))}</label><select class="select op-line-size"><option value="">${escapeHtml(foundationT("app.inline.package"))}</option></select></div>
     <div class="op-line-resolved full-span"><span class="muted-text">${escapeHtml(foundationT("app.inline.selectProductAttributesToResolveSKU"))}</span></div>
     ${operationType === "Change" ? `<div class="field op-line-source-line-field" hidden><label>${escapeHtml(foundationT("app.inline.originalSaleLine"))}</label><select class="select op-line-source-line"><option value="">${escapeHtml(foundationT("app.inline.selectOriginalSaleLine"))}</option></select></div>` : ""}
-    <div class="field op-line-section-field"><label>${escapeHtml(foundationT("app.inline.side"))}</label><select class="select op-line-section"><option value="ChangeOut">${escapeHtml(foundationT("app.returned"))}</option><option value="ChangeIn">${escapeHtml(foundationT("app.inline.replacement"))}</option></select></div>
+    <div class="field op-line-section-field"${operationType === "Change" ? "" : " hidden"}><label>${escapeHtml(foundationT("app.inline.side"))}</label><select class="select op-line-section"><option value="ChangeOut">${escapeHtml(foundationT("app.returned"))}</option><option value="ChangeIn">${escapeHtml(foundationT("app.inline.replacement"))}</option></select></div>
     <div class="field"><label>${escapeHtml(foundationT("app.inline.mode"))}</label><select class="select op-line-entry-mode"><option value="Packs">${escapeHtml(foundationT("app.inline.packs"))}</option><option value="Pieces">${escapeHtml(foundationT("app.inline.pieces"))}</option></select></div>
     <div class="field"><label>${escapeHtml(foundationT("reports.sortQuantity"))}</label><input class="input op-line-qty" type="number" min="1" step="1" value="${escapeHtml(line.entryMode === "Pieces" ? (line.pieceQuantity ?? 1) : (line.packQuantity ?? 1))}" required><small class="muted-text op-line-pack-opening-hint" hidden></small></div>
-    <div class="field op-line-sale-field"><label>${escapeHtml(foundationT("app.inline.lineType"))}</label><select class="select op-line-type"><option value="Paid">${escapeHtml(foundationT("app.inline.lineTypePaid"))}</option><option value="Bonus">${escapeHtml(foundationT("app.inline.lineTypeBonus"))}</option><option value="Offer">${escapeHtml(foundationT("app.inline.lineTypeOffer"))}</option></select><small class="muted-text">${escapeHtml(foundationT("app.inline.lineTypeHelp"))}</small></div>
-    <div class="field op-line-sale-field"><label>${escapeHtml(foundationT("supply.unitPrice"))}</label><input class="input op-line-price" type="number" min="0" step="0.01" value="${escapeHtml(line.unitPrice || 0)}"><small class="muted-text op-line-price-hint"></small></div>
+    <div class="field op-line-sale-field"${isSaleOperation ? "" : " hidden"}><label>${escapeHtml(foundationT("app.inline.lineType"))}</label><select class="select op-line-type"><option value="Paid">${escapeHtml(foundationT("app.inline.lineTypePaid"))}</option><option value="Bonus">${escapeHtml(foundationT("app.inline.lineTypeBonus"))}</option><option value="Offer">${escapeHtml(foundationT("app.inline.lineTypeOffer"))}</option></select><small class="muted-text">${escapeHtml(foundationT("app.inline.lineTypeHelp"))}</small></div>
+    <div class="field op-line-sale-field"${isFinancialOperation ? "" : " hidden"}><label>${escapeHtml(foundationT("supply.unitPrice"))}</label><input class="input op-line-price" type="number" min="0" step="0.01" value="${escapeHtml(line.unitPrice || 0)}"><small class="muted-text op-line-price-hint"></small></div>
   <div class="field op-line-return-disposition-field" hidden><label>${escapeHtml(foundationT("app.inline.returnDisposition"))}</label><select class="select op-line-return-disposition"><option value="Sellable">${escapeHtml(foundationT("app.inline.returnSellable"))}</option><option value="WriteOff">${escapeHtml(foundationT("app.inline.returnWriteOff"))}</option></select></div>
     <div class="field op-line-return-disposition-field" hidden><label>${escapeHtml(foundationT("app.inline.exceptionReturnValue"))}</label><input class="input op-line-exception-value" type="number" min="0" step="0.01" value="${escapeHtml(line.exceptionValue ?? 0)}"></div>
-    <div class="field op-line-stock-field"><label>${escapeHtml(foundationT("app.inline.batchExpiry"))}</label><select class="select op-line-stock-option"><option value="">${escapeHtml(foundationT("app.inline.selectSourceAndSKU"))}</option></select></div>
-    <div class="field op-line-receipt-field"><label>${escapeHtml(foundationT("app.lot"))}</label><input class="input op-line-lot" maxlength="100" value="${escapeHtml(line.lotNumber || "")}"></div>
-    <div class="field op-line-receipt-field"><label>${escapeHtml(foundationT("app.batchExpiry"))}</label><input class="input op-line-expiry" type="date" value="${escapeHtml(line.expiryDate || "")}"></div>
+    <div class="field op-line-stock-field"><label>${escapeHtml(foundationT("app.inline.expiryDate"))}</label><input class="input op-line-expiry" type="date" value="${escapeHtml(line.expiryDate || "")}" required></div>
     <button class="icon-button op-remove-line" type="button" title="${escapeHtml(foundationT("supply.removeLine"))}">x</button>`;
+  // Convert the date control before restoring a draft value. A native date
+  // input clears dd/MM/yyyy values while the page observer has not run yet.
+  prepareDateFields(row);
   populateOperationProductOptions(row);
   row.querySelector(".op-line-section").value = line.section || "ChangeOut";
   const sourceLineSelect = row.querySelector(".op-line-source-line");
@@ -5755,10 +5757,8 @@ function addOperationLine(line = {}, target = null) {
     syncOperationLineControls(document.getElementById("op-type")?.value || operationsUiState.operationType || "WarehouseTransfer");
   }
   refreshOperationSourceLineOptions(row);
-  if (line.lotNumber !== undefined || line.expiryDate !== undefined) {
-    row.querySelector(".op-line-lot").value = line.lotNumber || "";
+  if (line.expiryDate !== undefined) {
     row.querySelector(".op-line-expiry").value = renderDateOnly(line.expiryDate || "");
-    primeOperationStockOption(row);
   }
 }
 
@@ -5776,7 +5776,7 @@ function operationRequiresPacks(type) {
 }
 
 function isOperationBatchSelectionType(type) {
-  return ["WarehouseTransfer", "WholesaleSale", "RetailSale", "WriteOff"].includes(type);
+  return false;
 }
 
 function readOperationLineRow(row) {
@@ -5787,11 +5787,8 @@ function readOperationLineRow(row) {
   const sourceSaleLine = type === "Change"
     ? operationReturnSourceLines.find((source) => source.sourceOperationLineId === row.querySelector(".op-line-source-line")?.value)
     : null;
-  const selectedStock = row.querySelector(".op-line-stock-option")?.value;
-  // A selected stock option can be temporarily replaced by the loading
-  // placeholder while an editor refresh is in flight. Preserve the resolved
-  // batch metadata as the source of truth through that synchronization.
-  const stockOptionSelected = Boolean((selectedStock && selectedStock !== "__new_batch__") || (existing?.lotNumber && existing?.expiryDate));
+  const selectedStock = null;
+  const stockOptionSelected = Boolean(row.querySelector(".op-line-expiry")?.value || existing?.expiryDate);
   let selectedSourceBatchId = sourceSaleLine?.sourceBatches?.[0]?.sourceBatchId || null;
   if (sourceSaleLine && selectedStock) {
     try {
@@ -5823,7 +5820,7 @@ function readOperationLineRow(row) {
     normalQuantity: type === "Return" ? 0 : null,
     exceptionValue: type === "Return" ? Number(row.querySelector(".op-line-exception-value")?.value || 0) : 0,
     isBonus: (row.querySelector(".op-line-type")?.value || "Paid") === "Bonus",
-    lotNumber: row.querySelector(".op-line-lot").value.trim() || null,
+    lotNumber: null,
     expiryDate: row.querySelector(".op-line-expiry").value || null,
     stockOptionSelected,
     notes: existing?.notes || null,
@@ -5909,14 +5906,15 @@ function renderOperationEditorPage() {
   }
   container.replaceChildren(fragment);
   const pager = document.getElementById("operation-line-pagination");
-  if (!pager) return;
-  const pages = Math.max(1, Math.ceil(operationEditorLines.length / operationEditorPageSize));
-  pager.hidden = pages <= 1;
-  setPagerContents(pager, foundationT("pagination.previous"), foundationT("pagination.showingResults", { from: start + 1, to: Math.min(start + operationEditorPageSize, operationEditorLines.length), total: operationEditorLines.length }), foundationT("pagination.next"), operationEditorPage <= 1, operationEditorPage >= pages, (delta) => {
-    syncCurrentOperationPage();
-    operationEditorPage += delta;
-    renderOperationEditorPage();
-  });
+  if (pager) {
+    const pages = Math.max(1, Math.ceil(operationEditorLines.length / operationEditorPageSize));
+    pager.hidden = pages <= 1;
+    setPagerContents(pager, foundationT("pagination.previous"), foundationT("pagination.showingResults", { from: start + 1, to: Math.min(start + operationEditorPageSize, operationEditorLines.length), total: operationEditorLines.length }), foundationT("pagination.next"), operationEditorPage <= 1, operationEditorPage >= pages, (delta) => {
+      syncCurrentOperationPage();
+      operationEditorPage += delta;
+      renderOperationEditorPage();
+    });
+  }
   syncOperationLineControls(document.getElementById("op-type")?.value || operationsUiState.operationType);
   applyShopifyCommercialLocks();
 }
@@ -6182,7 +6180,6 @@ function clearOperationLineStockFields(row) {
     stockSelect.innerHTML = `<option value="">${escapeHtml(foundationT("app.inline.selectBatchExpiry"))}</option>`;
     stockSelect.value = "";
   }
-  row.querySelector(".op-line-lot").value = "";
   row.querySelector(".op-line-expiry").value = "";
 }
 
@@ -6451,11 +6448,13 @@ function syncOperationLineControls(type, { refreshSkuAvailability = true } = {})
     }
 
     stockField.hidden = false;
-    stockSelect.disabled = false;
+    if (stockSelect) stockSelect.disabled = false;
     syncOperationBatchEntryFields(row);
 
     pricingField.hidden = !isSale;
     priceField.hidden = !isSale && !isFinancialShell;
+    pricingField.style.display = isSale ? "" : "none";
+    priceField.style.display = isSale || isFinancialShell ? "" : "none";
     const priceLabel = priceField.querySelector("label");
     if (priceLabel) priceLabel.textContent = isReturn
       ? foundationT("app.inline.enteredReturnValue")
@@ -6509,13 +6508,13 @@ function primeOperationStockOption(row) {
   operationStockOptionRequests.get(select)?.abort();
   operationStockOptionRequests.delete(select);
   delete select.dataset.lookupKey;
-  const lotNumber = row.querySelector(".op-line-lot")?.value || "";
   const expiryDate = row.querySelector(".op-line-expiry")?.value || "";
-  const current = encodeStockOption({ lotNumber, expiryDate });
+    const date = parseDateOnly(expiryDate);
+    const current = date ? encodeURIComponent(JSON.stringify({ expiryDate: `${String(date.year).padStart(4, "0")}-${String(date.month).padStart(2, "0")}-${String(date.day).padStart(2, "0")}` })) : "";
   select.replaceChildren();
   const option = document.createElement("option");
   option.value = current;
-  option.textContent = current ? `${renderDateOnly(expiryDate || foundationT("app.inline.noExpiry"))} / ${lotNumber || foundationT("app.inline.noLot")}` : foundationT("app.inline.openToLoadAvailableBatches");
+  option.textContent = current ? renderDateOnly(expiryDate || foundationT("app.inline.noExpiry")) : foundationT("app.inline.openToLoadAvailableBatches");
   select.appendChild(option);
 }
 
@@ -6862,9 +6861,7 @@ async function startOperationEditorMode(operationId, mode) {
 async function refreshOperationStockOptions(row) {
   const type = document.getElementById("op-type")?.value;
   const select = row.querySelector(".op-line-stock-option");
-  if (!select || !type) {
-    return;
-  }
+  if (!select || !type) return;
 
   const batchSource = operationLineBatchSource(type, row);
   const locationId = batchSource === "inventory-inbound"
@@ -6880,10 +6877,7 @@ async function refreshOperationStockOptions(row) {
   // stock-consuming operation. Wholesale sealed-pack lines may now be entered
   // in pieces (only as whole packs), so do not silently query pack-only stock.
   const entryMode = row.querySelector(".op-line-entry-mode")?.value || "Packs";
-  const current = encodeStockOption({
-    lotNumber: row.querySelector(".op-line-lot").value || null,
-    expiryDate: row.querySelector(".op-line-expiry").value || null
-  });
+  const currentExpiry = row.querySelector(".op-line-expiry").value || null;
   const lookupKey = `${batchSource}|${locationId || ""}|${merchantId || ""}|${skuId || ""}|${entryMode}|${sourceLineId}|${shopifyOperationId}`;
   if (select.dataset.lookupKey === lookupKey && select.options.length > 1) return;
 
@@ -6931,7 +6925,7 @@ async function refreshOperationStockOptions(row) {
         } while (page <= (batchPage.totalPages || 1));
         return batches;
       });
-      options = result.filter((option) => option.lotNumber && option.expiryDate).map((option) => ({
+      options = result.filter((option) => option.expiryDate).map((option) => ({
         lotNumber: option.lotNumber,
         expiryDate: option.expiryDate,
         label: `${renderDateOnly(option.expiryDate)} / ${option.lotNumber} / ${foundationT("app.inline.packCount", { count: option.packQuantity || 0 })}`
@@ -6939,7 +6933,7 @@ async function refreshOperationStockOptions(row) {
     } else if (batchSource === "inventory-inbound") {
       const result = await loadCached(() => request(`/api/v1/inventory/batches?locationId=${encodeURIComponent(locationId)}&skuId=${encodeURIComponent(skuId)}&includeEmpty=true&pageSize=100`, { signal }));
       options = (result.items || [])
-        .filter((option) => option.lotNumber && option.expiryDate)
+        .filter((option) => option.expiryDate)
         .map((option) => ({
           lotNumber: option.lotNumber,
           expiryDate: option.expiryDate,
@@ -6953,31 +6947,28 @@ async function refreshOperationStockOptions(row) {
     if (controller.signal.aborted || operationStockOptionRequests.get(select) !== controller) return;
     select.dataset.lookupKey = lookupKey;
 
-    const uniqueOptions = Array.from(new Map(options.map((option) => [encodeStockOption(option), option])).values());
-    const createNewOption = isInboundOperationLine(type, row)
-      ? `<option value="__new_batch__">${escapeHtml(foundationT("app.inline.createNewBatch"))}</option>`
-      : "";
-    select.innerHTML = `<option value="">${escapeHtml(uniqueOptions.length ? foundationT("app.inline.selectBatchExpiry") : foundationT("app.inline.noMatchingBatch"))}</option>${uniqueOptions.map((option) => {
-      const value = encodeStockOption(option);
+    const uniqueOptions = Array.from(new Map(options.filter(option => option.expiryDate).map(option => [option.expiryDate, option])).values());
+    select.innerHTML = `<option value="">${escapeHtml(foundationT("app.inline.selectBatchExpiry"))}</option>${uniqueOptions.map((option) => {
+      const value = encodeURIComponent(JSON.stringify({ expiryDate: option.expiryDate }));
       const quantity = batchSource === "inventory-outbound" && entryMode === "Pieces" && option.pieceQuantity != null
         ? foundationT("app.inline.pieceCount", { count: option.pieceQuantity })
         : foundationT("app.inline.packCount", { count: option.packQuantity });
       const loose = batchSource === "inventory-outbound" && entryMode === "Pieces" && option.loosePieceQuantity > 0 ? `, ${foundationT("app.inline.loosePieceCount", { count: option.loosePieceQuantity })}` : "";
-      const label = option.label || `${renderDateOnly(option.expiryDate)} / ${option.lotNumber} / ${quantity}${loose}`;
+      const label = `${renderDateOnly(option.expiryDate)}${batchSource === "inventory-outbound" ? ` / ${quantity}${loose}` : ""}`;
       return `<option value="${escapeHtml(value)}" data-loose-piece-quantity="${escapeHtml(String(option.loosePieceQuantity || 0))}">${escapeHtml(label)}</option>`;
-    }).join("")}${createNewOption}`;
-    if (current && Array.from(select.options).some((option) => option.value === current)) {
-      select.value = current;
-    } else if (current && isInboundOperationLine(type, row)) {
-      select.value = "__new_batch__";
+    }).join("")}`;
+    const matchingCurrent = Array.from(select.options).find(option => option.value && JSON.parse(decodeURIComponent(option.value)).expiryDate === currentExpiry);
+    if (matchingCurrent) {
+      select.value = matchingCurrent.value;
     } else {
-      row.querySelector(".op-line-lot").value = "";
-      row.querySelector(".op-line-expiry").value = "";
+      select.value = "";
     }
-    applySelectedStockOption(row);
+    syncOperationBatchEntryFields(row);
+    syncOperationLinePackOpeningHint(row);
+    syncCurrentOperationPage();
   } catch (exception) {
     if (exception?.name === "AbortError") return;
-    select.innerHTML = `<option value="">${escapeHtml(foundationT("app.inline.failedToLoadBatches"))}</option>${isInboundOperationLine(type, row) ? `<option value="__new_batch__">${escapeHtml(foundationT("app.inline.createNewBatch"))}</option>` : ""}`;
+    select.innerHTML = `<option value="">${escapeHtml(foundationT("app.inline.failedToLoadBatches"))}</option>`;
     syncOperationBatchEntryFields(row);
     notice(getFriendlyWorkspaceError(exception), "error");
   }
@@ -6985,17 +6976,9 @@ async function refreshOperationStockOptions(row) {
 
 function applySelectedStockOption(row) {
   const select = row.querySelector(".op-line-stock-option");
+  if (!select) return;
   row.dataset.availableLoosePieces = select?.selectedOptions?.[0]?.dataset?.loosePieceQuantity || "";
-  if (select?.value === "__new_batch__") {
-    row.querySelector(".op-line-lot").value = "";
-    row.querySelector(".op-line-expiry").value = "";
-    syncOperationBatchEntryFields(row);
-    syncOperationLinePackOpeningHint(row);
-    row.querySelector(".op-line-lot").focus();
-    return;
-  }
   if (!select?.value) {
-    row.querySelector(".op-line-lot").value = "";
     row.querySelector(".op-line-expiry").value = "";
     syncOperationBatchEntryFields(row);
     syncOperationLinePackOpeningHint(row);
@@ -7004,10 +6987,8 @@ function applySelectedStockOption(row) {
 
   try {
     const option = JSON.parse(decodeURIComponent(select.value));
-    row.querySelector(".op-line-lot").value = option.lotNumber || "";
     row.querySelector(".op-line-expiry").value = renderDateOnly(option.expiryDate || "");
   } catch {
-    row.querySelector(".op-line-lot").value = "";
     row.querySelector(".op-line-expiry").value = "";
   }
   syncOperationBatchEntryFields(row);
@@ -7051,9 +7032,10 @@ function encodeStockOption(option) {
     return "";
   }
 
+  const date = parseDateOnly(option.expiryDate);
   return encodeURIComponent(JSON.stringify({
     lotNumber: option.lotNumber || null,
-    expiryDate: option.expiryDate || null
+    expiryDate: date ? `${String(date.year).padStart(4, "0")}-${String(date.month).padStart(2, "0")}-${String(date.day).padStart(2, "0")}` : option.expiryDate || null
   }));
 }
 
@@ -7140,8 +7122,8 @@ async function submitOperationEditorCore() {
   const lines = readOperationLines(type);
   const isShopifyDraft = operationsUiState.mode === "edit" && document.getElementById("operation-form")?.dataset.shopifyDraft === "true";
   if (isShopifyDraft && operationsUiState.operationId) {
-    if (lines.some((line) => !line.operationLineId || !line.lotNumber || !line.expiryDate || !line.stockOptionSelected)) {
-      navigateToInvalidOperationLine(lines.findIndex((line) => !line.operationLineId || !line.lotNumber || !line.expiryDate || !line.stockOptionSelected));
+    if (lines.some((line) => !line.operationLineId || !line.expiryDate)) {
+      navigateToInvalidOperationLine(lines.findIndex((line) => !line.operationLineId || !line.expiryDate));
       notice(foundationT("app.message.selectABatchAndExpiryForEveryShopifyLine"), "error");
       return;
     }
@@ -7253,7 +7235,7 @@ function findInvalidOperationLineIndex(type, lines) {
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     const quantity = line.entryMode === "Pieces" ? line.pieceQuantity : line.packQuantity;
-    if (!line.skuId || !line.stockOptionSelected || !line.lotNumber || !line.expiryDate || !Number.isInteger(quantity) || quantity < 1) return index;
+    if (!line.skuId || !line.expiryDate || !Number.isInteger(quantity) || quantity < 1) return index;
     const sku = operationSkuOptions.find((value) => value.id === line.skuId);
     const sealedPackPieceMultiple = line.entryMode === "Pieces" && sku?.sellMode === "SealedPackOnly" && ["WholesaleSale", "Return"].includes(type);
     if (line.entryMode === "Pieces" && (operationRequiresPacks(type) || (sku?.sellMode === "SealedPackOnly" && !sealedPackPieceMultiple))) return index;
@@ -7300,9 +7282,9 @@ function readOperationLines(type) {
     exceptionValue: type === "Return" ? Number(line.exceptionValue || 0) : null,
     isBonus: ["WholesaleSale", "RetailSale"].includes(type) ? lineType === "Bonus" : false,
     lineType: ["WholesaleSale", "RetailSale"].includes(type) ? lineType : null,
-    stockOptionSelected: Boolean(line.lotNumber || line.expiryDate),
+    stockOptionSelected: Boolean(line.expiryDate),
     expiryDate: line.expiryDate || null,
-    lotNumber: line.lotNumber || null,
+    lotNumber: null,
     notes: line.notes || null,
     sourceOperationId: line.sourceOperationId || null,
     sourceOperationLineId: line.sourceOperationLineId || null,
@@ -7351,7 +7333,7 @@ function validateOperationForm(type, lines) {
       ? foundationT("operations.validation.transferPacksOnly")
       : foundationT("operations.validation.packsOnly", { type: operationTypeLabel(type) });
   }
-  if (lines.some((line) => !line.stockOptionSelected || !line.lotNumber || !line.expiryDate)) {
+  if (lines.some((line) => !line.expiryDate)) {
     return foundationT("app.message.selectBatchExpiryEveryOperationLine");
   }
   if (new Set(lines.map((line) => operationLineUniquenessKey(type, line))).size !== lines.length) {
@@ -9415,13 +9397,8 @@ async function approveAdjustment(id, paymentLogId = null) {
 }
 
 function syncOperationBatchEntryFields(row) {
-  const creatingNew = row.querySelector(".op-line-stock-option")?.value === "__new_batch__";
-  row.querySelectorAll(".op-line-receipt-field").forEach((field) => {
-    field.hidden = !creatingNew;
-    field.querySelectorAll("input").forEach((input) => {
-      input.disabled = !creatingNew;
-    });
-  });
+  const expiry = row.querySelector(".op-line-expiry");
+  if (expiry) expiry.required = true;
 }
 
 function mapSkuOption(sku) {
@@ -11604,7 +11581,6 @@ function buildSupplySkuSearchIndex() {
 async function renderSupply() {
   const auth = getAuth();
   supplyReceivingDrafts.clear();
-  supplyReceivingSharedBatch = "";
   const canWrite = ["Admin", "ERPAdmin"].includes(auth?.user.role);
   selectedSupplyShipmentId = null;
   supplyCurrentDetail = null;
@@ -11770,10 +11746,10 @@ function addSupplyLine(line = {}, target = null) {
     <div class="field supply-line-attribute"><label>${escapeHtml(foundationT("app.inline.package"))}</label><select class="select supply-line-size"><option value="">${escapeHtml(foundationT("app.inline.package"))}</option></select></div>
     <div class="op-line-resolved full-span"><span class="muted-text">${foundationT("supply.searchAndSelectASKU")}</span></div>
     <div class="field"><label>${foundationT("supply.sealedPackQuantity")}</label><input class="input supply-line-qty" type="number" min="1" step="1" value="${escapeHtml(model.quantity)}" required></div>
-    <div class="field"><label>${foundationT("supply.lot")}</label><input class="input supply-line-lot" maxlength="100" value="${escapeHtml(model.lotNumber || "")}"></div>
-    <div class="field"><label>${foundationT("supply.expiry")}</label><input class="input supply-line-expiry" type="date" value="${escapeHtml(model.expiryDate || "")}"></div>
+    <div class="field"><label>${foundationT("supply.expiry")}</label><input class="input supply-line-expiry" type="date" value="${escapeHtml(model.expiryDate || "")}" required></div>
     <div class="field full-span"><label>${foundationT("supply.lineNotes")}</label><input class="input supply-line-notes" maxlength="1000" value="${escapeHtml(model.notes || "")}"></div>
     <button class="icon-button supply-remove-line" type="button" title="${foundationT("supply.removeLine")}">x</button>`;
+  prepareDateFields(row);
   row.querySelector(".supply-line-search").addEventListener("input", debounce(() => { void renderSupplySkuSearchResults(row); }, 250));
   row.querySelector(".supply-line-product").addEventListener("change", async (event) => {
     const productId = event.target.value;
@@ -11815,7 +11791,7 @@ function readSupplyLineRow(row) {
     skuId: row.querySelector(".supply-line-sku").value,
     quantity: Number(row.querySelector(".supply-line-qty").value || 0),
     quantityUnit: "Pack",
-    lotNumber: row.querySelector(".supply-line-lot").value.trim() || null,
+    lotNumber: null,
     expiryDate: row.querySelector(".supply-line-expiry").value || null,
     notes: row.querySelector(".supply-line-notes").value.trim() || null,
     skuCode: existing?.skuCode || null,
@@ -12056,17 +12032,13 @@ async function showSupplyDetail(id, linePage = 1) {
         const saved = (openReceivingSession.lines || []).find((entry) => entry.shipmentLineId === line.id);
         supplyReceivingDrafts.set(`${openReceivingSession.id}:${line.id}`, {
           receivedQuantity: saved?.receivedQuantity ?? 0,
-          lotNumber: saved?.lotNumber || line.lotNumber || "",
+          lotNumber: "",
           expiryDate: saved?.expiryDate || line.expiryDate || "",
           notes: saved?.notes || ""
         });
       }
     }
-    const receivingLines = [...shipment.lines].sort((left, right) => {
-      const leftBatch = supplyReceivingDrafts.get(`${openReceivingSession?.id}:${left.id}`)?.lotNumber || left.lotNumber || "";
-      const rightBatch = supplyReceivingDrafts.get(`${openReceivingSession?.id}:${right.id}`)?.lotNumber || right.lotNumber || "";
-      return compareSupplyBatchValues(leftBatch, rightBatch) || String(left.skuCode || "").localeCompare(String(right.skuCode || ""), "en", { numeric: true, sensitivity: "base" });
-    });
+    const receivingLines = [...shipment.lines].sort((left, right) => String(left.skuCode || "").localeCompare(String(right.skuCode || ""), "en", { numeric: true, sensitivity: "base" }));
     target.innerHTML = `
       <div class="section-head">
         <div><h2><bdi dir="ltr">${escapeHtml(shipment.shipmentNumber)}</bdi></h2><p class="muted-text"><span dir="auto">${escapeHtml(shipment.supplierName)}</span> / <bdi dir="auto">${escapeHtml(shipment.invoiceNumber || "-")}</bdi></p></div>
@@ -12086,8 +12058,8 @@ async function showSupplyDetail(id, linePage = 1) {
         ${shipment.inventoryReceiptOperationId ? `<p class="muted-text">${foundationT("supply.inventoryReceiptOperation")}: <strong><bdi dir="ltr">${escapeHtml(shipment.inventoryReceiptOperationNumber || foundationT("stock.values.unknownOperation"))}</bdi></strong></p>` : ""}
       ${renderSupplyReceivingPanel({ shipment, receiving, quantityByLine, openReceivingSession, receivingLines, canReceive })}
       <h3>${foundationT("supply.lines")} <span class="muted-text">${escapeHtml(lineResult.totalCount)}</span></h3>
-      <div class="table-wrap compact-table"><table><thead><tr><th>${escapeHtml(foundationT("app.sku"))}</th><th>${foundationT("supply.qty")}</th><th>${foundationT("supply.batch")}</th></tr></thead><tbody>${shipment.lines.map((line) => `
-        <tr><td><strong><bdi dir="ltr">${escapeHtml(line.skuCode)}</bdi></strong><span class="muted-cell" dir="auto">${escapeHtml(line.productName)}</span>${line.notes ? `<span class="muted-cell" dir="auto">${escapeHtml(line.notes)}</span>` : ""}</td><td>${escapeHtml(line.quantity)}</td><td><bdi dir="auto">${escapeHtml(line.lotNumber || "-")}</bdi> / <bdi dir="ltr">${escapeHtml(renderDateOnly(line.expiryDate || "-"))}</bdi></td></tr>`).join("")}</tbody></table></div>
+      <div class="table-wrap compact-table"><table><thead><tr><th>${escapeHtml(foundationT("app.sku"))}</th><th>${foundationT("supply.qty")}</th><th>${foundationT("app.batchExpiry")}</th></tr></thead><tbody>${shipment.lines.map((line) => `
+        <tr><td><strong><bdi dir="ltr">${escapeHtml(line.skuCode)}</bdi></strong><span class="muted-cell" dir="auto">${escapeHtml(line.productName)}</span>${line.notes ? `<span class="muted-cell" dir="auto">${escapeHtml(line.notes)}</span>` : ""}</td><td>${escapeHtml(line.quantity)}</td><td><bdi dir="ltr">${escapeHtml(renderDateOnly(line.expiryDate || "-"))}</bdi></td></tr>`).join("")}</tbody></table></div>
       <h3>${foundationT("supply.history")}</h3>
       <div class="table-wrap compact-table"><table><thead><tr><th>${foundationT("supply.action")}</th><th>${foundationT("supply.time")}</th><th>${foundationT("supply.summary")}</th></tr></thead><tbody>${shipment.history.length === 0 ? `<tr><td colspan="3">${foundationT("supply.noHistory")}</td></tr>` : shipment.history.map((item) => `<tr><td>${escapeHtml(stockSystemValueLabel(item.action, "supplyAction"))}</td><td><bdi>${escapeHtml(formatDateTime(item.createdAt))}</bdi></td><td>${supplyHistorySummaryMarkup(item.summary)}</td></tr>`).join("")}</tbody></table></div>
       <div class="pagination" id="supply-detail-line-pagination"></div>`;
@@ -12103,18 +12075,6 @@ async function showSupplyDetail(id, linePage = 1) {
     document.getElementById("supply-confirm")?.addEventListener("click", () => confirmSupplyShipment(shipment.id));
     document.getElementById("supply-cancel")?.addEventListener("click", () => cancelSupplyShipment(shipment.id));
     document.getElementById("supply-start-receiving")?.addEventListener("click", (event) => void startSupplyReceiving(shipment.id, event.currentTarget));
-    document.getElementById("supply-shared-batch")?.addEventListener("input", (event) => { supplyReceivingSharedBatch = event.target.value; });
-    document.getElementById("supply-apply-shared-batch")?.addEventListener("click", () => {
-      const batch = document.getElementById("supply-shared-batch")?.value.trim() || "";
-      supplyReceivingSharedBatch = batch;
-      target.querySelectorAll("[data-supply-receipt-lot]").forEach((input) => { if (!input.value.trim()) input.value = batch; });
-      captureSupplyReceivingDraft(openReceivingSession.id);
-      sortSupplyReceivingRows(target);
-    });
-    target.querySelectorAll("[data-supply-receipt-lot]").forEach((input) => input.addEventListener("change", () => {
-      captureSupplyReceivingDraft(openReceivingSession.id);
-      sortSupplyReceivingRows(target);
-    }));
     document.getElementById("supply-save-receiving")?.addEventListener("click", () => void saveSupplyReceiving(shipment.id, openReceivingSession.id, false));
     document.getElementById("supply-confirm-receiving")?.addEventListener("click", () => void saveSupplyReceiving(shipment.id, openReceivingSession.id, true));
     bindPrintReportButtons(target);
@@ -12148,17 +12108,6 @@ function renderSupplyReceivingPanel({ shipment, receiving, quantityByLine, openR
 
       ${openReceivingSession ? `
         <div class="supply-receiving-tools">
-          <div class="supply-batch-guidance">
-            <strong>${foundationT("supply.factoryBatchDefault")}</strong>
-            <small>${foundationT("supply.batchOverrideHelp")}</small>
-          </div>
-          <div class="supply-shared-batch-control">
-            <label for="supply-shared-batch">${foundationT("supply.factoryBatchDefault")}</label>
-            <div class="supply-batch-control">
-              <input class="input" id="supply-shared-batch" maxlength="100" value="${escapeHtml(supplyReceivingSharedBatch)}" placeholder="${foundationT("supply.factoryBatchPlaceholder")}">
-              <button class="button secondary" type="button" id="supply-apply-shared-batch">${foundationT("supply.applyFactoryBatch")}</button>
-            </div>
-          </div>
         </div>
 
         <div class="table-wrap compact-table supply-receiving-table-wrap">
@@ -12168,7 +12117,6 @@ function renderSupplyReceivingPanel({ shipment, receiving, quantityByLine, openR
               <th scope="col">${foundationT("supply.orderedQuantity")}</th>
               <th scope="col">${foundationT("supply.receivedBefore")}</th>
               <th scope="col">${foundationT("supply.remainingToReceive")}</th>
-              <th scope="col">${foundationT("supply.batch")}</th>
               <th scope="col">${foundationT("app.batchExpiry")}</th>
               <th scope="col">${foundationT("supply.receiveNow")}</th>
               <th scope="col">${foundationT("supply.notes")}</th>
@@ -12182,8 +12130,7 @@ function renderSupplyReceivingPanel({ shipment, receiving, quantityByLine, openR
                 <td class="supply-quantity-cell">${escapeHtml(line.quantity)}</td>
                 <td class="supply-quantity-cell">${escapeHtml(aggregate.cumulativeReceived)}</td>
                 <td class="supply-quantity-cell">${escapeHtml(aggregate.outstandingQuantity)}</td>
-                <td><input class="input" aria-label="${escapeHtml(`${foundationT("supply.batch")} ${lineLabel}`)}" data-supply-receipt-lot="${escapeHtml(line.id)}" value="${escapeHtml(saved?.lotNumber || "")}" maxlength="100"></td>
-                <td><input class="input" aria-label="${escapeHtml(`${foundationT("app.batchExpiry")} ${lineLabel}`)}" data-supply-receipt-expiry="${escapeHtml(line.id)}" type="date" value="${escapeHtml(saved?.expiryDate || "")}"></td>
+                <td><input class="input" aria-label="${escapeHtml(`${foundationT("app.batchExpiry")} ${lineLabel}`)}" data-supply-receipt-expiry="${escapeHtml(line.id)}" type="date" value="${escapeHtml(saved?.expiryDate || line.expiryDate || "")}" required></td>
                 <td><input class="input supply-receipt-quantity" aria-label="${escapeHtml(`${foundationT("supply.receiveNow")} ${lineLabel}`)}" data-supply-receipt-quantity="${escapeHtml(line.id)}" type="number" min="0" max="${escapeHtml(aggregate.outstandingQuantity)}" step="1" value="${escapeHtml(saved?.receivedQuantity || 0)}"></td>
                 <td><input class="input" aria-label="${escapeHtml(`${foundationT("supply.notes")} ${lineLabel}`)}" data-supply-receipt-notes="${escapeHtml(line.id)}" maxlength="1000" value="${escapeHtml(saved?.notes || "")}"></td>
               </tr>`;
@@ -12201,26 +12148,6 @@ function renderSupplyReceivingPanel({ shipment, receiving, quantityByLine, openR
         ${receiving.history?.length ? `<div class="table-wrap compact-table"><table><thead><tr><th scope="col">${foundationT("supply.time")}</th><th scope="col">${foundationT("supply.status")}</th><th scope="col">${foundationT("supply.receivedQuantity")}</th></tr></thead><tbody>${receiving.history.map((session) => `<tr><td><bdi>${escapeHtml(formatDateTime(session.confirmedAt || session.createdAt))}</bdi></td><td>${escapeHtml(supplyStatusLabel(session.status === "Confirmed" ? "Received" : session.status))}</td><td>${escapeHtml((session.lines || []).reduce((total, line) => total + Number(line.receivedQuantity || 0), 0))}</td></tr>`).join("")}</tbody></table></div>` : `<p class="muted-text">${foundationT("supply.noReceiptsYet")}</p>`}
       </div>
     </section>`;
-}
-
-function compareSupplyBatchValues(left, right) {
-  const leftValue = String(left || "").trim();
-  const rightValue = String(right || "").trim();
-  if (!leftValue && rightValue) return 1;
-  if (leftValue && !rightValue) return -1;
-  return leftValue.localeCompare(rightValue, "en", { numeric: true, sensitivity: "base" });
-}
-
-function sortSupplyReceivingRows(target) {
-  const rows = [...(target.querySelector("[data-supply-receiving-lines]")?.rows || [])];
-  rows.sort((left, right) => {
-    const leftBatch = left.querySelector("[data-supply-receipt-lot]")?.value;
-    const rightBatch = right.querySelector("[data-supply-receipt-lot]")?.value;
-    return compareSupplyBatchValues(leftBatch, rightBatch) ||
-      String(left.dataset.skuCode || "").localeCompare(String(right.dataset.skuCode || ""), "en", { numeric: true, sensitivity: "base" });
-  });
-  const body = target.querySelector("[data-supply-receiving-lines]");
-  rows.forEach((row) => body?.appendChild(row));
 }
 
 async function startSupplyReceiving(shipmentId, button = null) {
@@ -12249,12 +12176,17 @@ async function saveSupplyReceiving(shipmentId, sessionId, confirm) {
   const lines = [...document.querySelectorAll("[data-supply-receipt-quantity]")].map((input) => ({
     shipmentLineId: input.dataset.supplyReceiptQuantity,
     receivedQuantity: Number(input.value || 0),
-    lotNumber: document.querySelector(`[data-supply-receipt-lot="${input.dataset.supplyReceiptQuantity}"]`)?.value?.trim() || null,
+    lotNumber: null,
     expiryDate: document.querySelector(`[data-supply-receipt-expiry="${input.dataset.supplyReceiptQuantity}"]`)?.value || null,
     notes: document.querySelector(`[data-supply-receipt-notes="${input.dataset.supplyReceiptQuantity}"]`)?.value?.trim() || null
   }));
   if (lines.some((line) => !Number.isInteger(line.receivedQuantity) || line.receivedQuantity < 0)) {
     notice(foundationT("supply.fixTheHighlightedShipmentValuesBeforeSaving"), "error");
+    return;
+  }
+  const missingExpiryIndex = confirm ? lines.findIndex((line) => line.receivedQuantity > 0 && !line.expiryDate) : -1;
+  if (missingExpiryIndex >= 0) {
+    notice(foundationT("supply.validation.expiryRequired", { line: missingExpiryIndex + 1 }), "error");
     return;
   }
   if (confirm && !await confirmDialog({ title: foundationT("supply.confirmReceipt"), message: foundationT("supply.confirmReceipt"), confirmLabel: foundationT("supply.confirmReceipt"), tone: "warning" })) return;
@@ -12263,7 +12195,6 @@ async function saveSupplyReceiving(shipmentId, sessionId, confirm) {
     if (confirm) {
       await request(`/api/v1/supply/shipments/${encodeURIComponent(shipmentId)}/receiving-sessions/${encodeURIComponent(sessionId)}/confirm`, { method: "POST" });
       for (const key of [...supplyReceivingDrafts.keys()]) if (key.startsWith(`${sessionId}:`)) supplyReceivingDrafts.delete(key);
-      supplyReceivingSharedBatch = "";
       notice(foundationT("supply.receiptPosted"), "success");
     } else {
       notice(foundationT("supply.receivingCountSaved"), "success");
@@ -12281,7 +12212,7 @@ function captureSupplyReceivingDraft(sessionId) {
     const lineId = input.dataset.supplyReceiptQuantity;
     supplyReceivingDrafts.set(`${sessionId}:${lineId}`, {
       receivedQuantity: Number(input.value || 0),
-      lotNumber: document.querySelector(`[data-supply-receipt-lot="${lineId}"]`)?.value || "",
+      lotNumber: "",
       expiryDate: document.querySelector(`[data-supply-receipt-expiry="${lineId}"]`)?.value || "",
       notes: document.querySelector(`[data-supply-receipt-notes="${lineId}"]`)?.value || ""
     });
@@ -12419,7 +12350,11 @@ function validateSupplyFormPayload(payload) {
       line._row?.classList.add("supply-line-invalid");
       messages.push(foundationT("supply.validation.positiveQuantity", { line: index + 1 }));
     }
-    const duplicateKey = `${line.skuId}|${(line.lotNumber || "").toUpperCase()}|${line.expiryDate || ""}`;
+    if (!line.expiryDate) {
+      line._row?.classList.add("supply-line-invalid");
+      messages.push(foundationT("supply.validation.expiryRequired", { line: index + 1 }));
+    }
+    const duplicateKey = `${line.skuId}|${line.expiryDate || ""}`;
     if (line.skuId && duplicateKeys.has(duplicateKey)) {
       line._row?.classList.add("supply-line-invalid");
       messages.push(foundationT("supply.validation.duplicateBatch", { line: index + 1 }));
@@ -12600,9 +12535,9 @@ async function showStocktakeDetail(sessionId) {
       ${isAdmin && session.status === "Draft" ? `<button id="stocktake-confirm" class="button primary" type="button">${escapeHtml(foundationT("app.inline.confirmAdjustments"))}</button>` : ""}
     </div>
     ${session.notes ? `<p class="muted-text"><strong>${escapeHtml(foundationT("payments.notes"))}:</strong> ${escapeHtml(session.notes)}</p>` : ""}
-    <div class="table-wrap compact-table"><table><thead><tr><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("app.lot"))}</th><th>${escapeHtml(foundationT("app.catalogExpiry"))}</th><th>${escapeHtml(foundationT("stocktake.packs"))}</th><th>${escapeHtml(foundationT("stocktake.pieces"))}</th><th>${escapeHtml(foundationT("stocktake.physicalPacks"))}</th><th>${escapeHtml(foundationT("stocktake.physicalPieces"))}</th><th>${escapeHtml(foundationT("stocktake.totalPhysicalPieces"))}</th><th>${escapeHtml(foundationT("payments.merchantOpening.note"))}</th></tr></thead><tbody>${session.lines.length === 0
-      ? `<tr><td colspan="9">${escapeHtml(foundationT("app.inline.noCountedLinesYet"))}</td></tr>`
-      : session.lines.map((line) => `<tr><td><bdi dir="auto">${escapeHtml(stocktakeSkuLabel(line.skuId))}</bdi></td><td><bdi dir="auto">${escapeHtml(line.lotNumber || "-")}</bdi></td><td><bdi dir="ltr">${escapeHtml(renderDateOnly(line.expiryDate || "-"))}</bdi></td><td>${escapeHtml(line.systemPackCount ?? line.systemQtyBefore)}</td><td>${escapeHtml(line.systemPieceCount ?? 0)}</td><td>${escapeHtml(line.physicalPackCount ?? line.physicalCount)}</td><td>${escapeHtml(line.physicalPieceCount ?? 0)}</td><td>${escapeHtml(line.deltaPhysicalPieces ?? foundationT("app.inline.legacyUnitUnknown"))}<span class="muted-cell">${escapeHtml(line.piecesPerPackSnapshot ? `${foundationT("stocktake.packSize")}: ${line.piecesPerPackSnapshot}` : "")}</span></td><td dir="auto">${escapeHtml(line.lineNote || "-")}</td></tr>`).join("")}</tbody></table></div>
+    <div class="table-wrap compact-table"><table><thead><tr><th>${escapeHtml(foundationT("app.sku"))}</th><th>${escapeHtml(foundationT("app.catalogExpiry"))}</th><th>${escapeHtml(foundationT("stocktake.packs"))}</th><th>${escapeHtml(foundationT("stocktake.pieces"))}</th><th>${escapeHtml(foundationT("stocktake.physicalPacks"))}</th><th>${escapeHtml(foundationT("stocktake.physicalPieces"))}</th><th>${escapeHtml(foundationT("stocktake.totalPhysicalPieces"))}</th><th>${escapeHtml(foundationT("payments.merchantOpening.note"))}</th></tr></thead><tbody>${session.lines.length === 0
+      ? `<tr><td colspan="8">${escapeHtml(foundationT("app.inline.noCountedLinesYet"))}</td></tr>`
+      : session.lines.map((line) => `<tr><td><bdi dir="auto">${escapeHtml(stocktakeSkuLabel(line.skuId))}</bdi></td><td><bdi dir="ltr">${escapeHtml(renderDateOnly(line.expiryDate || "-"))}</bdi></td><td>${escapeHtml(line.systemPackCount ?? line.systemQtyBefore)}</td><td>${escapeHtml(line.systemPieceCount ?? 0)}</td><td>${escapeHtml(line.physicalPackCount ?? line.physicalCount)}</td><td>${escapeHtml(line.physicalPieceCount ?? 0)}</td><td>${escapeHtml(line.deltaPhysicalPieces ?? foundationT("app.inline.legacyUnitUnknown"))}<span class="muted-cell">${escapeHtml(line.piecesPerPackSnapshot ? `${foundationT("stocktake.packSize")}: ${line.piecesPerPackSnapshot}` : "")}</span></td><td dir="auto">${escapeHtml(line.lineNote || "-")}</td></tr>`).join("")}</tbody></table></div>
     ${isAdmin && session.status === "Draft" ? `
       <form id="stocktake-lines-form" class="form wide-form compact-form">
         <div class="form-error" id="stocktake-lines-error" hidden></div>
@@ -12624,12 +12559,12 @@ async function showStocktakeDetail(sessionId) {
         <div class="field stocktake-line-attribute"><label>${escapeHtml(foundationT("app.inline.color"))}</label><select class="select stocktake-line-color"><option value="">${escapeHtml(foundationT("app.inline.color"))}</option></select></div>
         <div class="field stocktake-line-attribute"><label>${escapeHtml(foundationT("app.inline.package"))}</label><select class="select stocktake-line-size"><option value="">${escapeHtml(foundationT("app.inline.package"))}</option></select></div>
         <div class="stocktake-line-resolved muted-text">${escapeHtml(foundationT("supply.searchAndSelectASKU"))}</div>
-        <div class="field"><label>${escapeHtml(foundationT("app.inline.lotNumber"))}</label><input class="input stocktake-line-lot" value="${escapeHtml(line.lotNumber || "")}" placeholder="${escapeHtml(foundationT("app.attribute.blankIfNone"))}"></div>
-        <div class="field"><label>${escapeHtml(foundationT("app.inline.expiryDate"))}</label><input class="input stocktake-line-expiry" type="date" value="${escapeHtml(line.expiryDate || "")}"></div>
+        <div class="field"><label>${escapeHtml(foundationT("app.inline.expiryDate"))}</label><input class="input stocktake-line-expiry" type="date" value="${escapeHtml(line.expiryDate || "")}" required></div>
         <div class="field"><label>${escapeHtml(foundationT("stocktake.physicalPacks"))}</label><input class="input stocktake-line-pack-count" type="number" min="0" step="1" value="${escapeHtml(line.physicalPackCount ?? line.physicalCount ?? 0)}"></div>
         <div class="field"><label>${escapeHtml(foundationT("stocktake.physicalPieces"))}</label><input class="input stocktake-line-piece-count" type="number" min="0" step="1" value="${escapeHtml(line.physicalPieceCount ?? 0)}"></div>
         <div class="field"><label>${escapeHtml(foundationT("payments.merchantOpening.note"))}</label><input class="input stocktake-line-note" value="${escapeHtml(line.lineNote || "")}"></div>
         <button class="button secondary" type="button" data-remove-line>${escapeHtml(foundationT("app.inline.remove"))}</button>`;
+      prepareDateFields(row);
       editor.appendChild(row);
       row.querySelector(".stocktake-line-search").addEventListener("input", debounce(() => { void renderStocktakeSkuSearchResults(row); }, 250));
       row.querySelector(".stocktake-line-product").addEventListener("change", async (event) => {
@@ -12670,14 +12605,14 @@ async function saveStocktakeLines(event, sessionId) {
   clearFormError("stocktake-lines-error");
   const lines = Array.from(document.querySelectorAll(".stocktake-line-row")).map((row) => ({
     skuId: row.querySelector(".stocktake-line-sku").value,
-    lotNumber: row.querySelector(".stocktake-line-lot").value.trim() || null,
+    lotNumber: null,
     expiryDate: row.querySelector(".stocktake-line-expiry").value || null,
     physicalCount: Number(row.querySelector(".stocktake-line-pack-count").value),
     physicalPackCount: Number(row.querySelector(".stocktake-line-pack-count").value),
     physicalPieceCount: Number(row.querySelector(".stocktake-line-piece-count").value),
     lineNote: row.querySelector(".stocktake-line-note").value.trim() || null
   }));
-  if (lines.some((line) => !line.skuId || !Number.isInteger(line.physicalPackCount) || line.physicalPackCount < 0 || !Number.isInteger(line.physicalPieceCount) || line.physicalPieceCount < 0)) {
+  if (lines.some((line) => !line.skuId || !line.expiryDate || !Number.isInteger(line.physicalPackCount) || line.physicalPackCount < 0 || !Number.isInteger(line.physicalPieceCount) || line.physicalPieceCount < 0)) {
     showFormError("stocktake-lines-error", foundationT("stocktake.errors.invalidLines"));
     return;
   }
@@ -14666,6 +14601,10 @@ function wireOperationLineEditor() {
     const control = event.target;
     const row = control.closest?.(".line-editor-row");
     if (!row) return;
+    if (control.matches(".op-line-expiry")) {
+      syncCurrentOperationPage();
+      return;
+    }
     if (control.matches(".op-line-type, .op-line-section, .op-line-entry-mode")) {
       // Changing the entry mode needs this row's availability recalculated, not
       // a page-wide SKU refresh that aborts and re-primes its batch selector.
@@ -14698,7 +14637,7 @@ function wireOperationLineEditor() {
       syncOperationLinePackOpeningHint(row);
       syncCurrentOperationPage();
     }
-    if (control.matches(".op-line-lot, .op-line-expiry")) syncCurrentOperationPage();
+    if (control.matches(".op-line-expiry")) syncCurrentOperationPage();
     if (control.matches(".op-line-source-line")) applyOperationSourceLine(row);
   });
 

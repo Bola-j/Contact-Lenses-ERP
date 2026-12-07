@@ -29,7 +29,7 @@ public sealed class SupplyReceivingRegressionTests : IClassFixture<OperationsEnd
         {
             supplierName = "Return split regression supplier",
             destinationLocationId = seed.MainLocationId,
-            lines = new[] { new { skuId = seed.SkuId, quantity = 2 } }
+            lines = new[] { new { skuId = seed.SkuId, quantity = 2, expiryDate = "2028-06-01" } }
         });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         using var shipment = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
@@ -43,7 +43,7 @@ public sealed class SupplyReceivingRegressionTests : IClassFixture<OperationsEnd
         var shipmentLineId = session.RootElement.GetProperty("lines")[0].GetProperty("shipmentLineId").GetGuid();
         Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsJsonAsync(
             $"/api/v1/supply/shipments/{shipmentId}/receiving-sessions/{sessionId}/lines",
-            new[] { new { shipmentLineId, receivedQuantity = 2, lotNumber = "SPLIT-REGRESSION", expiryDate = "2028-06-01" } })).StatusCode);
+            new[] { new { shipmentLineId, receivedQuantity = 2, expiryDate = "2028-06-01" } })).StatusCode);
 
         Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsync($"/api/v1/supply/shipments/{shipmentId}/receiving-sessions/{sessionId}/confirm", null)).StatusCode);
 

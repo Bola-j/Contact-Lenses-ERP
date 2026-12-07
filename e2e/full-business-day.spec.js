@@ -49,7 +49,7 @@ test("full business day: catalog, CRM, inventory, operations, payments, reports,
     type: "WarehouseTransfer",
     skuText: data.product,
     quantity: "5",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     destinationText: /Retail|Online|Mohamed/i
   });
   await runLatestOperationAction(page, "WarehouseTransfer", /Confirm/i);
@@ -61,7 +61,7 @@ test("full business day: catalog, CRM, inventory, operations, payments, reports,
     skuText: data.product,
     quantity: "2",
     price: "125",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     paymentMethod: "CashHandToHand",
     buyerName: `${data.runId} payment buyer`,
     sourceText: /Roxy|Main/i
@@ -84,7 +84,7 @@ test("full business day: catalog, CRM, inventory, operations, payments, reports,
     skuText: data.product,
     quantity: "1",
     price: "150",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     sourceText: /Retail|Online|Mohamed/i,
     paymentMethod: "CashHandToHand",
     buyerName: `${data.runId} Walk-in buyer`
@@ -126,7 +126,7 @@ test("full business day: catalog, CRM, inventory, operations, payments, reports,
   await page.locator("#operation-editor-reset").click();
   const correctionSale = await createOperationDraft(page, {
     type: "WholesaleSale", skuText: data.product, quantity: "2", price: "125",
-    stockText: data.mainLot, merchantText: data.merchant, sourceText: /Roxy|Main/i,
+    expiry: data.expiry, merchantText: data.merchant, sourceText: /Roxy|Main/i,
     paymentMethod: "CashHandToHand", financeAccountId: cashAccount.id
   });
   await runOperationActionByNumber(page, correctionSale.operationNumber, /Confirm/i);

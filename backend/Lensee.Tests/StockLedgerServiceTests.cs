@@ -30,6 +30,27 @@ public sealed class StockLedgerServiceTests
     }
 
     [Fact]
+    public async Task AdjustStocktakePiecesAsync_CreatesExpiryBatchWhenNoPackBatchExists()
+    {
+        await using var dbContext = CreateContext();
+        var service = new StockLedgerService(dbContext, new FixedClock());
+        var locationId = Guid.NewGuid();
+        var skuId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var stocktakeId = Guid.NewGuid();
+        var expiryDate = new DateOnly(2028, 6, 1);
+
+        await service.AdjustStocktakePiecesAsync(locationId, skuId, null, expiryDate, 3, userId, stocktakeId);
+
+        var batch = Assert.Single(await dbContext.InventoryBatches.ToListAsync());
+        var pieceLot = Assert.Single(await dbContext.OpenedPieceLots.ToListAsync());
+        var transaction = Assert.Single(await dbContext.StockTransactions.ToListAsync());
+        Assert.Equal((0, (string?)null, expiryDate), (batch.Quantity, batch.LotNumber, batch.ExpiryDate));
+        Assert.Equal((batch.Id, (string?)null, expiryDate, 3), (pieceLot.SourceBatchId, pieceLot.LotNumber, pieceLot.BatchExpiryDate, pieceLot.LoosePieceQuantity));
+        Assert.Equal((InventoryTransactionTypes.StocktakeAdjustment, 3, InventoryQuantityUnits.Piece), (transaction.TransactionType, transaction.QuantityChange, transaction.QuantityUnit));
+    }
+
+    [Fact]
     public async Task IssueFefoAsync_AllocatesPacksEarliestExpiryFirst_AndNullExpiryLast()
     {
         await using var dbContext = CreateContext();

@@ -126,7 +126,7 @@ test("CAT/CRM/INV/TRN: admin creates master data, receives stock, sets target, a
     type: "WarehouseTransfer",
     skuText: data.product,
     quantity: "4",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     destinationText: /Retail|Online|Mohamed/i
   });
   await runOperationActionByNumber(page, transfer.operationNumber, /Confirm/i);
@@ -151,7 +151,7 @@ test("SALE/RSV/RET/WO: visible operation flows preserve batch, party, status, an
 
   const sale = await createOperationDraft(page, {
     type: "WholesaleSale", skuText: data.product, quantity: "2", price: "125",
-    stockText: data.mainLot, merchantText: data.merchant, paymentMethod: "MerchantAccount", sourceText: /Roxy|Main/i
+    expiry: data.expiry, merchantText: data.merchant, paymentMethod: "MerchantAccount", sourceText: /Roxy|Main/i
   });
   await runOperationActionByNumber(page, sale.operationNumber, /Confirm/i);
   await runOperationActionByNumber(page, sale.operationNumber, /Ship/i);
@@ -176,7 +176,7 @@ test("SALE/RSV/RET/WO: visible operation flows preserve batch, party, status, an
   await expect(page.locator("#op-type option[value='Change']")).toHaveCount(0);
 
   const writeOff = await createOperationDraft(page, {
-    type: "WriteOff", skuText: data.product, quantity: "1", stockText: data.mainLot, sourceText: /Roxy|Main/i
+    type: "WriteOff", skuText: data.product, quantity: "1", expiry: data.expiry, sourceText: /Roxy|Main/i
   });
   await runOperationActionByNumber(page, writeOff.operationNumber, /Confirm/i);
   await page.locator("#operations-show-completed").check({ force: true }).catch(() => undefined);
@@ -197,7 +197,7 @@ test("PAY: unified collection review is visible in queue, detail, and final stat
   await runLatestOperationAction(page, "InventoryReceipt", /Confirm/i);
   const sale = await createOperationDraft(page, {
     type: "WholesaleSale", skuText: data.product, quantity: "2", price: "125",
-    stockText: data.mainLot, merchantText: data.merchant, paymentMethod: "CashHandToHand", sourceText: /Roxy|Main/i
+    expiry: data.expiry, merchantText: data.merchant, paymentMethod: "CashHandToHand", sourceText: /Roxy|Main/i
   });
   await runOperationActionByNumber(page, sale.operationNumber, /Confirm/i);
   await runOperationActionByNumber(page, sale.operationNumber, /Ship/i);
@@ -329,7 +329,7 @@ test("ROLE-CLERKS: Roxy and Retail clerks create supported UI drafts; Online cle
       type: "WarehouseTransfer",
       skuText: data.product,
       quantity: "5",
-      stockText: data.mainLot,
+      expiry: data.expiry,
       destinationText
     });
     await runLatestOperationAction(page, "WarehouseTransfer", /Confirm/i);

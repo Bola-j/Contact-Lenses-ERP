@@ -30,7 +30,6 @@ const eventOrder = process.env.LENSEE_E2E_SHOPIFY_ATTENTION_ORDER;
 const shopifySku = process.env.LENSEE_E2E_SHOPIFY_VARIANT_SKU;
 const targetSku = process.env.LENSEE_E2E_SHOPIFY_TARGET_SKU;
 const stockLocation = process.env.LENSEE_E2E_SHOPIFY_STOCK_LOCATION || "TEST SubWarehouse";
-const stockLot = process.env.LENSEE_E2E_SHOPIFY_STOCK_LOT || "";
 const paidOrder = process.env.LENSEE_E2E_SHOPIFY_PAID_ORDER;
 const pendingOrder = process.env.LENSEE_E2E_SHOPIFY_PENDING_ORDER;
 
@@ -190,28 +189,17 @@ async function allocateShopifyDraft(page, order, writes, stockLookups) {
   expect(sourceLocationId, `Missing expected stock location ${stockLocation}`).not.toBe("");
   await source.selectOption(sourceLocationId);
 
-  const batch = line.locator(".op-line-stock-option");
-  await batch.click();
-  await batch.focus();
+  const expiry = line.locator(".op-line-expiry");
+  await expect(expiry).toBeVisible();
+  await expiry.fill(process.env.LENSEE_E2E_SHOPIFY_STOCK_EXPIRY || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10));
   try {
-    await expect.poll(async () => batch.locator("option").evaluateAll((options) =>
-      options.filter((option) => option.value && option.value !== "__new_batch__").length), { timeout: 20_000 }).toBeGreaterThan(0);
+    await expect(expiry).toHaveValue(/\d{4}-\d{2}-\d{2}/);
   } catch (error) {
     const evidencePath = path.resolve(`artifacts/overnight/shopify-ui/${roleName}-allocation-lookups.json`);
     await fs.mkdir(path.dirname(evidencePath), { recursive: true });
     await fs.writeFile(evidencePath, `${JSON.stringify({ role: roleName, lookups: stockLookups }, null, 2)}\n`, "utf8");
     throw error;
   }
-  const stockOptions = await batch.locator("option").evaluateAll((options) => options
-    .filter((option) => option.value && option.value !== "__new_batch__")
-    .map((option) => ({ value: option.value, label: option.textContent.trim() })));
-  const chosenBatch = stockLot
-    ? stockOptions.find((option) => option.label.includes(stockLot))
-    : stockOptions[0];
-  expect(chosenBatch, stockLot ? `No available stock batch matched ${stockLot}` : "No available stock batch was listed").toBeTruthy();
-  await batch.selectOption(chosenBatch.value);
-  await expect(batch).toHaveValue(chosenBatch.value);
-
   const allocationResponse = page.waitForResponse((response) =>
     response.request().method() === "PUT" && new URL(response.url()).pathname === `/api/v1/operations/${operationId}/shopify-allocation`);
   await page.locator("#operation-submit-button").click();

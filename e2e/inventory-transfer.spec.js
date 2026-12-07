@@ -12,7 +12,6 @@ const {
   runLatestOperationAction,
   fillFirstOperationLine,
   selectOperationLineSku,
-  waitForStockOptions,
   resetOperationEditor,
   apiJson,
   apiRequest
@@ -86,18 +85,18 @@ test("transfer: source/destination stay fixed while adding lines and lifecycle r
   await selectOptionByText(page.locator("#op-source"), /Roxy|Main/i);
   const sourceBefore = await page.locator("#op-source").inputValue();
   const destinationBefore = await page.locator("#op-destination").inputValue();
-  await fillFirstOperationLine(page, { skuText: data.product, quantity: "1", stockText: data.mainLot });
+  await fillFirstOperationLine(page, { skuText: data.product, quantity: "1", expiry: data.expiry });
   await page.locator("#op-add-line").click();
   await expect(page.locator("#op-source")).toHaveValue(sourceBefore);
   await expect(page.locator("#op-destination")).toHaveValue(destinationBefore);
   await selectOperationLineSku(page.locator(".line-editor-row").nth(1), data.product);
-  await expect.poll(async () => await page.locator(".line-editor-row").nth(1).locator(".op-line-stock-option option").count()).toBeGreaterThan(1);
+  await expect(page.locator(".line-editor-row").nth(1).locator(".op-line-expiry")).toBeVisible();
 
   const transfer = await createOperationDraft(page, {
     type: "WarehouseTransfer",
     skuText: data.product,
     quantity: "4",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     destinationText: /Retail|Online|Mohamed/i
   });
   await runLatestOperationAction(page, "WarehouseTransfer", /Confirm/i);
@@ -126,7 +125,7 @@ test("operations editor: edit and revise prefill route, party, lines, and batch 
     type: "WarehouseTransfer",
     skuText: data.product,
     quantity: "2",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     destinationText: /Retail|Online|Mohamed/i
   });
 
@@ -137,11 +136,8 @@ test("operations editor: edit and revise prefill route, party, lines, and batch 
   await expect(page.locator("#op-destination")).not.toHaveValue("");
   await expect(page.locator(".line-editor-row")).toHaveCount(1);
   await expect(page.locator(".line-editor-row").first().locator(".op-line-qty")).toHaveValue("2");
-  await expect(page.locator(".line-editor-row").first().locator(".op-line-lot")).toHaveValue(data.mainLot);
   await expect(page.locator(".line-editor-row").first().locator(".op-line-expiry")).toHaveValue(data.expiry);
   await expect(page.locator(".line-editor-row").first().locator(".op-line-resolved")).toContainText(/Resolved SKU/i);
-  await waitForStockOptions(page.locator(".line-editor-row").first(), data.mainLot);
-  await expect(page.locator(".line-editor-row").first().locator(".op-line-stock-option")).toContainText(data.mainLot);
 
   await runLatestOperationAction(page, "WarehouseTransfer", /Confirm/i);
   const reservedRow = page.locator(`#operation-rows tr[data-operation-number="${transfer.operationNumber}"]`);

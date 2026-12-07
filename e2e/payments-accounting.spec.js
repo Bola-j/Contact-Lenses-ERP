@@ -41,7 +41,7 @@ async function createInstallmentSale(page, data) {
   await runLatestOperationAction(page, "InventoryReceipt", /Confirm/i);
   await createOperationDraft(page, {
     type: "WarehouseTransfer", skuText: data.product, quantity: "8",
-    stockText: data.mainLot, destinationText: /Retail|Online|Mohamed/i
+    expiry: data.expiry, destinationText: /Retail|Online|Mohamed/i
   });
   await runLatestOperationAction(page, "WarehouseTransfer", /Confirm/i);
   await runLatestOperationAction(page, "WarehouseTransfer", /Ship/i);
@@ -52,7 +52,7 @@ async function createInstallmentSale(page, data) {
     skuText: data.product,
     quantity: "2",
     price: "125",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     paymentMethod: "CashHandToHand",
     buyerName: `${data.runId} payment buyer`,
     sourceText: /Roxy|Main/i

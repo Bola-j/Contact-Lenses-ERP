@@ -157,7 +157,6 @@ async function expectOperationEditorPrefilled(page, type, data, quantity = "2") 
   await expect(page.locator(".line-editor-row")).toHaveCount(1);
   const row = page.locator(".line-editor-row").first();
   await expect(row.locator(".op-line-qty")).toHaveValue(quantity);
-  await expect(row.locator(".op-line-lot")).toHaveValue(data.mainLot);
   await expect(row.locator(".op-line-expiry")).toHaveValue(data.expiry);
   await expect(row.locator(".op-line-resolved")).toContainText(/Resolved SKU/i);
 }
@@ -167,7 +166,7 @@ async function createInstallmentSale(page, data, amount = "100") {
   await gotoRoute(page, "/operations");
   await createOperationDraft(page, {
     type: "WarehouseTransfer", skuText: data.product, quantity: "6",
-    stockText: data.mainLot, destinationText: /Retail|Online|Mohamed/i
+    expiry: data.expiry, destinationText: /Retail|Online|Mohamed/i
   });
   await runLatestOperationAction(page, "WarehouseTransfer", /Confirm/i);
   await runLatestOperationAction(page, "WarehouseTransfer", /Ship/i);
@@ -177,7 +176,7 @@ async function createInstallmentSale(page, data, amount = "100") {
     skuText: data.product,
     quantity: "2",
     price: amount,
-    stockText: data.mainLot,
+    expiry: data.expiry,
     paymentMethod: "CashHandToHand",
     buyerName: `${data.runId} payment buyer`,
     sourceText: /Roxy|Main/i
@@ -215,7 +214,7 @@ test("editing: catalog and CRM edits preserve historical operation snapshots whi
     skuText: data.product,
     quantity: "1",
     price: "120",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     merchantText: data.merchant,
     paymentMethod: "CashHandToHand",
     sourceText: /Roxy|Main/i
@@ -275,7 +274,7 @@ test("editing: operation drafts prefill editable lines and preserve the reserved
     skuText: data.product,
     quantity: "2",
     price: "110",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     merchantText: data.merchant,
     paymentMethod: "CashHandToHand",
     sourceText: /Roxy|Main/i
@@ -309,7 +308,7 @@ test("editing: operation drafts prefill editable lines and preserve the reserved
     type: "WarehouseTransfer",
     skuText: data.product,
     quantity: "1",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     destinationText: /Retail|Online|Mohamed/i
   });
   await openLatestOperationForEdit(page, "WarehouseTransfer", /Edit/i, transfer.operationNumber);
@@ -419,7 +418,7 @@ test("editing: stale operations and double transitions fail safely without negat
     type: "WarehouseTransfer",
     skuText: data.product,
     quantity: "2",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     destinationText: /Retail|Online|Mohamed/i
   });
   const transferId = transfer.id;

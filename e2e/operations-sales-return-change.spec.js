@@ -75,7 +75,7 @@ test("operations: anonymous retail checkout does not require a CRM merchant", as
   await seedStock(page, data);
   const retailTransfer = await createOperationDraft(page, {
     type: "WarehouseTransfer", sourceText: /Roxy|Main/i, skuText: data.product, quantity: "5",
-    stockText: data.mainLot, destinationText: /Retail|Online|Mohamed/i
+    expiry: data.expiry, destinationText: /Retail|Online|Mohamed/i
   });
   await runLatestOperationAction(page, "WarehouseTransfer", /Confirm/i, retailTransfer.operationNumber);
   await runLatestOperationAction(page, "WarehouseTransfer", /Ship/i, retailTransfer.operationNumber);
@@ -83,7 +83,7 @@ test("operations: anonymous retail checkout does not require a CRM merchant", as
   await gotoRoute(page, "/operations");
 
   const retail = await createOperationDraft(page, {
-    type: "RetailSale", skuText: data.product, quantity: "1", price: "33", stockText: data.mainLot,
+    type: "RetailSale", skuText: data.product, quantity: "1", price: "33", expiry: data.expiry,
     sourceText: /Retail|Online|Mohamed/i, paymentMethod: "CashHandToHand", buyerName: `${data.runId} walk-in`
   });
   expect(retail.clientId ?? null).toBeNull();
@@ -105,10 +105,8 @@ async function selectOperationLineSkuForE2e(row, productName) {
   await expect(result).toBeVisible({ timeout: 25_000 });
   await result.click();
   await expect(row.locator(".op-line-sku")).not.toHaveValue("");
-  await expect.poll(async () => row.locator(".op-line-stock-option option").count(), { timeout: 25_000 }).toBeGreaterThan(1);
-  const stock = row.locator(".op-line-stock-option");
-  const available = stock.locator("option:not([value=''])").first();
-  await stock.selectOption(await available.getAttribute("value"));
+  await expect(row.locator(".op-line-expiry")).toBeVisible();
+  await row.locator(".op-line-expiry").fill("2031-06-01");
 }
 
 async function seedStock(page, data, quantity = "20") {
@@ -119,7 +117,6 @@ async function seedStock(page, data, quantity = "20") {
     destinationText: /Roxy|Main/i,
     skuText: data.product,
     quantity,
-    lot: data.mainLot,
     expiry: data.expiry,
     supplier: `${data.runId} Supplier`,
     invoice: `${data.runId}-INV`
@@ -137,7 +134,7 @@ test("operations: wholesale requires Confirm → Ship → Receive → Complete a
     sourceText: /Roxy|Main/i,
     skuText: data.product,
     quantity: "5",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     destinationText: /Retail|Online|Mohamed/i
   });
   await runLatestOperationAction(page, "WarehouseTransfer", /Confirm/i, transfer.operationNumber);
@@ -149,7 +146,7 @@ test("operations: wholesale requires Confirm → Ship → Receive → Complete a
     skuText: data.product,
     quantity: "2",
     price: "125",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     merchantText: data.merchant,
     paymentMethod: "MerchantAccount",
     sourceText: /Roxy|Main/i
@@ -169,7 +166,7 @@ test("operations: wholesale requires Confirm → Ship → Receive → Complete a
     skuText: data.product,
     quantity: "1",
     price: "150",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     sourceText: /Retail|Online|Mohamed/i,
     paymentMethod: "CashHandToHand",
     buyerName: `${data.runId} Walk-in buyer`
@@ -193,7 +190,7 @@ test("operations: write-off is confirmed without return quantity-cap bypass", as
     type: "WriteOff",
     skuText: data.product,
     quantity: "1",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     sourceText: /Roxy|Main/i
   });
   await runLatestOperationAction(page, "WriteOff", /Confirm/i, writeOff.operationNumber);
@@ -209,7 +206,7 @@ test("operations: transfer detail expansion, actor labels, and version timeline 
     type: "WarehouseTransfer",
     skuText: data.product,
     quantity: "1",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     sourceText: /Roxy|Main/i,
     destinationText: /Retail|Online|Mohamed/i
   });
