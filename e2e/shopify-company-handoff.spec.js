@@ -2,7 +2,8 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test, expect } = require("@playwright/test");
 const {
-  users, installApiBase, login, makeRunData, createCatalogFixture, createSupplyReceipt, gotoRoute
+  users, installApiBase, login, makeRunData, createCatalogFixture, createSupplyReceipt, gotoRoute,
+  selectOperationLineExpiry
 } = require("./support/helpers");
 
 test.use({ channel: "chrome" });
@@ -104,9 +105,7 @@ test.describe("Shopify company handoff through employee UI", () => {
       options.find((option) => option.textContent.trim() === location)?.value || "", stockLocation);
     expect(sourceId).toBeTruthy();
     await source.selectOption(sourceId);
-    const expiry = line.locator(".op-line-expiry");
-    await expect(expiry).toBeVisible();
-    await expiry.fill(fixture.expiry);
+    await selectOperationLineExpiry(line, fixture.expiry);
     const allocation = page.waitForResponse((response) => response.request().method() === "PUT" &&
       new URL(response.url()).pathname.endsWith("/shopify-allocation"));
     await page.locator("#operation-submit-button").click();

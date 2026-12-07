@@ -12,7 +12,6 @@ const {
   openMerchantDetail,
   createOperationDraft,
   runLatestOperationAction,
-  waitForStockOptions,
   apiRequest,
   apiJson,
   runOperationActionByNumber,

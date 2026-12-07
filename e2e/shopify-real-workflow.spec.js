@@ -2,6 +2,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test, expect } = require("@playwright/test");
 const { users, installApiBase, login, gotoRoute } = require("./support/auth");
+const { selectOperationLineExpiry } = require("./support/helpers");
 
 test.use({ channel: "chrome" });
 const workflowNetworkStatuses = new WeakMap();
@@ -189,11 +190,9 @@ async function allocateShopifyDraft(page, order, writes, stockLookups) {
   expect(sourceLocationId, `Missing expected stock location ${stockLocation}`).not.toBe("");
   await source.selectOption(sourceLocationId);
 
-  const expiry = line.locator(".op-line-expiry");
-  await expect(expiry).toBeVisible();
-  await expiry.fill(process.env.LENSEE_E2E_SHOPIFY_STOCK_EXPIRY || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10));
+  const expiry = process.env.LENSEE_E2E_SHOPIFY_STOCK_EXPIRY || null;
   try {
-    await expect(expiry).toHaveValue(/\d{4}-\d{2}-\d{2}/);
+    await selectOperationLineExpiry(line, expiry);
   } catch (error) {
     const evidencePath = path.resolve(`artifacts/overnight/shopify-ui/${roleName}-allocation-lookups.json`);
     await fs.mkdir(path.dirname(evidencePath), { recursive: true });

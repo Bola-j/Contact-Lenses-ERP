@@ -90,7 +90,7 @@ test("transfer: source/destination stay fixed while adding lines and lifecycle r
   await expect(page.locator("#op-source")).toHaveValue(sourceBefore);
   await expect(page.locator("#op-destination")).toHaveValue(destinationBefore);
   await selectOperationLineSku(page.locator(".line-editor-row").nth(1), data.product);
-  await expect(page.locator(".line-editor-row").nth(1).locator(".op-line-expiry")).toBeVisible();
+  await expect(page.locator(".line-editor-row").nth(1).locator(".op-line-stock-option")).toBeVisible();
 
   const transfer = await createOperationDraft(page, {
     type: "WarehouseTransfer",

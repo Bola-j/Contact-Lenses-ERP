@@ -3681,6 +3681,7 @@ public static class OperationsEndpoints
     {
         var sourceOperation = await operationsDbContext.OperationLogs.AsNoTracking()
             .Include(operation => operation.OperationLines)
+            .Include(operation => operation.OperationVersions)
             .FirstOrDefaultAsync(operation => operation.Id == sourceOperationId && !operation.IsDeleted, cancellationToken);
         if (sourceOperation is null) return Results.NotFound();
         if (!CanReadOperation(currentUser, sourceOperation)) return Results.Forbid();
@@ -3702,6 +3703,9 @@ public static class OperationsEndpoints
             .ToDictionaryAsync(value => value.SourceOperationLineId, value => value.Quantity, cancellationToken);
 
         var skuIds = sourceOperation.OperationLines.Select(line => line.SkuId).Distinct().ToArray();
+        var allocatedBatchIds = ReadTransferAllocations(sourceOperation)
+            .SelectMany(allocation => allocation.Allocations.Select(batch => (allocation.SkuId, batch.BatchId, batch.ExpiryDate)))
+            .ToList();
         var batches = await inventoryDbContext.InventoryBatches.AsNoTracking()
             .Where(batch => skuIds.Contains(batch.SkuId) && batch.LocationId == sourceOperation.SourceLocationId)
             .ToListAsync(cancellationToken);
@@ -3712,10 +3716,16 @@ public static class OperationsEndpoints
 
         var rows = sourceOperation.OperationLines.OrderBy(line => line.Id).Select(line =>
         {
+            var sourceBatchIds = allocatedBatchIds
+                .Where(batch => batch.SkuId == line.SkuId && batch.ExpiryDate == line.ExpiryDate)
+                .Select(batch => batch.BatchId)
+                .ToHashSet();
             var matchingBatches = batches
                 .Where(batch => batch.SkuId == line.SkuId &&
-                    string.Equals(NormalizeBlank(batch.LotNumber), NormalizeBlank(line.LotNumber), StringComparison.Ordinal) &&
-                    batch.ExpiryDate == line.ExpiryDate)
+                    batch.ExpiryDate == line.ExpiryDate &&
+                    (sourceBatchIds.Count > 0
+                        ? sourceBatchIds.Contains(batch.Id)
+                        : string.Equals(NormalizeBlank(batch.LotNumber), NormalizeBlank(line.LotNumber), StringComparison.Ordinal)))
                 .OrderBy(batch => batch.Id)
                 .Select(batch => new SourceSaleBatchCandidateResponse(batch.Id, batch.LotNumber, batch.ExpiryDate,
                     pieceLots.Where(lot => lot.SourceBatchId == batch.Id).OrderBy(lot => lot.Id)
