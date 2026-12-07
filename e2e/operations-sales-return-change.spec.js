@@ -10,7 +10,8 @@ const {
   ensureCoreData,
   openMerchantDetail,
   createOperationDraft,
-  runLatestOperationAction
+  runLatestOperationAction,
+  selectOperationLineExpiry
 } = require("./support/helpers");
 
 test.beforeEach(async ({ page }) => {
@@ -105,8 +106,7 @@ async function selectOperationLineSkuForE2e(row, productName) {
   await expect(result).toBeVisible({ timeout: 25_000 });
   await result.click();
   await expect(row.locator(".op-line-sku")).not.toHaveValue("");
-  await expect(row.locator(".op-line-expiry")).toBeVisible();
-  await row.locator(".op-line-expiry").fill("2031-06-01");
+  await selectOperationLineExpiry(row, "2031-06-01");
 }
 
 async function seedStock(page, data, quantity = "20") {

@@ -6,8 +6,8 @@ import {
   sanitizeVisibleText,
   uuidPattern
 } from "./localization.js?v=20261002-sale-line-kinds";
-import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20261207-white-panels-ar-v2";
-import enMessages from "./i18n/en.js?v=20261207-white-panels-ar-v2";
+import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20261207-expiry-stock-picker-v4";
+import enMessages from "./i18n/en.js?v=20261207-expiry-stock-picker-v4";
 import { formatDateOnly as renderDateOnly, formatDateTime as renderDateTime, isValidDateOnly, isValidDateTime, parseDateOnly } from "./date-format.js?v=20261014-date-format";
 
 // Keep API calls same-origin. Deployment-specific routing belongs to the reverse proxy.
@@ -5734,7 +5734,7 @@ function addOperationLine(line = {}, target = null) {
     <div class="field op-line-sale-field"${isFinancialOperation ? "" : " hidden"}><label>${escapeHtml(foundationT("supply.unitPrice"))}</label><input class="input op-line-price" type="number" min="0" step="0.01" value="${escapeHtml(line.unitPrice || 0)}"><small class="muted-text op-line-price-hint"></small></div>
   <div class="field op-line-return-disposition-field" hidden><label>${escapeHtml(foundationT("app.inline.returnDisposition"))}</label><select class="select op-line-return-disposition"><option value="Sellable">${escapeHtml(foundationT("app.inline.returnSellable"))}</option><option value="WriteOff">${escapeHtml(foundationT("app.inline.returnWriteOff"))}</option></select></div>
     <div class="field op-line-return-disposition-field" hidden><label>${escapeHtml(foundationT("app.inline.exceptionReturnValue"))}</label><input class="input op-line-exception-value" type="number" min="0" step="0.01" value="${escapeHtml(line.exceptionValue ?? 0)}"></div>
-    <div class="field op-line-stock-field"><label>${escapeHtml(foundationT("app.inline.expiryDate"))}</label><input class="input op-line-expiry" type="date" value="${escapeHtml(line.expiryDate || "")}" required></div>
+    <div class="field op-line-stock-field"><label>${escapeHtml(foundationT("app.inline.expiryDate"))}</label><input class="input op-line-expiry" type="date" value="${escapeHtml(line.expiryDate || "")}"><select class="select op-line-stock-option" hidden><option value="">${escapeHtml(foundationT("app.inline.selectBatchExpiry"))}</option></select></div>
     <button class="icon-button op-remove-line" type="button" title="${escapeHtml(foundationT("supply.removeLine"))}">x</button>`;
   // Convert the date control before restoring a draft value. A native date
   // input clears dd/MM/yyyy values while the page observer has not run yet.
@@ -5776,7 +5776,7 @@ function operationRequiresPacks(type) {
 }
 
 function isOperationBatchSelectionType(type) {
-  return false;
+  return type !== "InventoryReceipt";
 }
 
 function readOperationLineRow(row) {
@@ -5787,15 +5787,15 @@ function readOperationLineRow(row) {
   const sourceSaleLine = type === "Change"
     ? operationReturnSourceLines.find((source) => source.sourceOperationLineId === row.querySelector(".op-line-source-line")?.value)
     : null;
-  const selectedStock = null;
+  const selectedStock = row.querySelector(".op-line-stock-option")?.value || null;
   const stockOptionSelected = Boolean(row.querySelector(".op-line-expiry")?.value || existing?.expiryDate);
-  let selectedSourceBatchId = sourceSaleLine?.sourceBatches?.[0]?.sourceBatchId || null;
+  let selectedSourceBatchId = null;
   if (sourceSaleLine && selectedStock) {
     try {
       const selected = JSON.parse(decodeURIComponent(selectedStock));
-      selectedSourceBatchId = sourceSaleLine.sourceBatches.find((batch) =>
-        (batch.lotNumber || null) === (selected.lotNumber || null) &&
-        (batch.expiryDate || null) === (selected.expiryDate || null))?.sourceBatchId || selectedSourceBatchId;
+      const matchingSourceBatches = sourceSaleLine.sourceBatches.filter((batch) =>
+        (batch.expiryDate || null) === (selected.expiryDate || null));
+      if (matchingSourceBatches.length === 1) selectedSourceBatchId = matchingSourceBatches[0].sourceBatchId;
     } catch {
       // Keep the source batch supplied by the source line when the option is not JSON.
     }
@@ -5873,9 +5873,10 @@ function applyOperationSourceLine(row) {
   if (!source || !model) return;
   model.sourceOperationId = source.sourceOperationId;
   model.sourceOperationLineId = source.sourceOperationLineId;
-  model.sourceBatchId = source.sourceBatches?.[0]?.sourceBatchId || null;
+  model.sourceBatchId = null;
   model.sourceOpenedPieceLotId = null;
   model.remainingEligibleQuantity = source.remainingEligibleQuantity;
+  row.querySelector(".op-line-entry-mode").value = source.entryMode || "Packs";
   const requestedQuantity = Number(row.querySelector(".op-line-qty")?.value || 0);
   model.normalQuantity = Math.min(requestedQuantity, Number(source.remainingEligibleQuantity || 0));
   const normalQuantityInput = row.querySelector(".op-line-normal-return-qty");
@@ -6522,6 +6523,12 @@ function primeAllOperationStockOptions() {
   document.querySelectorAll("#op-lines .line-editor-row").forEach(primeOperationStockOption);
 }
 
+function refreshAllOperationStockOptions() {
+  const type = document.getElementById("op-type")?.value || operationsUiState.operationType;
+  if (type === "InventoryReceipt") return;
+  void Promise.all([...document.querySelectorAll("#op-lines .line-editor-row")].map(refreshOperationStockOptions));
+}
+
 async function refreshOperationSkuAvailability() {
   const type = document.getElementById("op-type")?.value || operationsUiState.operationType;
   const sourceId = document.getElementById("op-source")?.value;
@@ -6533,6 +6540,7 @@ async function refreshOperationSkuAvailability() {
       resolveOperationLineSku(row);
     });
     primeAllOperationStockOptions();
+    refreshAllOperationStockOptions();
     return;
   }
 
@@ -6554,6 +6562,7 @@ async function refreshOperationSkuAvailability() {
     }
   });
   primeAllOperationStockOptions();
+  refreshAllOperationStockOptions();
 }
 
 function applyOperationEditorMode() {
@@ -6846,6 +6855,7 @@ async function startOperationEditorMode(operationId, mode) {
       if (skuId) seedOperationLineSkuSelection(row, skuId);
     });
     primeAllOperationStockOptions();
+    await Promise.all([...document.querySelectorAll("#op-lines .line-editor-row")].map(refreshOperationStockOptions));
     if (detail.operationType === "Return" || detail.operationType === "Change") {
       await hydrateOperationReturnSources();
       if (detail.operationType === "Return" && detail.returnReferenceOperationId) {
@@ -6861,7 +6871,7 @@ async function startOperationEditorMode(operationId, mode) {
 async function refreshOperationStockOptions(row) {
   const type = document.getElementById("op-type")?.value;
   const select = row.querySelector(".op-line-stock-option");
-  if (!select || !type) return;
+  if (!select || !type || type === "InventoryReceipt") return;
 
   const batchSource = operationLineBatchSource(type, row);
   const locationId = batchSource === "inventory-inbound"
@@ -6884,6 +6894,7 @@ async function refreshOperationStockOptions(row) {
   const isGenericReturn = type === "Return";
   if (!skuId || !locationId || (batchSource === "merchant-inbound" && !merchantId && !isGenericReturn)) {
     select.innerHTML = `<option value="">${escapeHtml(foundationT(batchSource === "merchant-inbound" ? "app.inline.selectMerchantAndSKU" : "app.inline.selectLocationAndSKU"))}</option>`;
+    row.querySelector(".op-line-expiry").value = "";
     syncOperationBatchEntryFields(row);
     return;
   }
@@ -6907,11 +6918,21 @@ async function refreshOperationStockOptions(row) {
       // Linked returns/ChangeOut lines must offer the same source batches as the
       // selected sale. This preserves batch lineage and keeps Return and Change
       // on one consistent source-selection path.
-      options = sourceSaleLine.sourceBatches.map((batch) => ({
-        lotNumber: batch.lotNumber,
-        expiryDate: batch.expiryDate,
-        label: `${renderDateOnly(batch.expiryDate || "-")} / ${batch.lotNumber || "-"}`
-      }));
+      const remainingQuantity = Number(sourceSaleLine.remainingEligibleQuantity || 0);
+      const sourceQuantityByExpiry = new Map();
+      for (const batch of sourceSaleLine.sourceBatches) {
+        if (!batch.expiryDate || remainingQuantity <= 0) continue;
+        if (!sourceQuantityByExpiry.has(batch.expiryDate)) {
+          const isPieces = entryMode === "Pieces";
+          sourceQuantityByExpiry.set(batch.expiryDate, {
+            expiryDate: batch.expiryDate,
+            packQuantity: isPieces ? 0 : remainingQuantity,
+            pieceQuantity: isPieces ? remainingQuantity : null,
+            loosePieceQuantity: 0
+          });
+        }
+      }
+      options = Array.from(sourceQuantityByExpiry.values());
     } else if (batchSource === "merchant-inbound") {
       const result = await loadCached(async () => {
         const batches = [];
@@ -6928,7 +6949,9 @@ async function refreshOperationStockOptions(row) {
       options = result.filter((option) => option.expiryDate).map((option) => ({
         lotNumber: option.lotNumber,
         expiryDate: option.expiryDate,
-        label: `${renderDateOnly(option.expiryDate)} / ${option.lotNumber} / ${foundationT("app.inline.packCount", { count: option.packQuantity || 0 })}`
+        packQuantity: option.packQuantity || 0,
+        pieceQuantity: option.pieceQuantity ?? null,
+        loosePieceQuantity: option.loosePieceQuantity || 0
       }));
     } else if (batchSource === "inventory-inbound") {
       const result = await loadCached(() => request(`/api/v1/inventory/batches?locationId=${encodeURIComponent(locationId)}&skuId=${encodeURIComponent(skuId)}&includeEmpty=true&pageSize=100`, { signal }));
@@ -6937,7 +6960,9 @@ async function refreshOperationStockOptions(row) {
         .map((option) => ({
           lotNumber: option.lotNumber,
           expiryDate: option.expiryDate,
-          label: `${renderDateOnly(option.expiryDate)} / ${option.lotNumber} / ${foundationT("app.inline.packCount", { count: option.packQuantity || 0 })}`
+          packQuantity: option.packQuantity || 0,
+          pieceQuantity: option.pieceQuantity ?? null,
+          loosePieceQuantity: option.loosePieceQuantity || 0
         }));
     } else {
       const shopifyScope = shopifyOperationId ? `&shopifyOperationId=${encodeURIComponent(shopifyOperationId)}` : "";
@@ -6947,14 +6972,26 @@ async function refreshOperationStockOptions(row) {
     if (controller.signal.aborted || operationStockOptionRequests.get(select) !== controller) return;
     select.dataset.lookupKey = lookupKey;
 
-    const uniqueOptions = Array.from(new Map(options.filter(option => option.expiryDate).map(option => [option.expiryDate, option])).values());
+    const uniqueOptions = Array.from(options.filter(option => option.expiryDate).reduce((grouped, option) => {
+      const current = grouped.get(option.expiryDate) || {
+        ...option,
+        packQuantity: 0,
+        pieceQuantity: option.pieceQuantity == null ? null : 0,
+        loosePieceQuantity: 0
+      };
+      current.packQuantity += Number(option.packQuantity || 0);
+      if (current.pieceQuantity != null && option.pieceQuantity != null) current.pieceQuantity += Number(option.pieceQuantity || 0);
+      current.loosePieceQuantity += Number(option.loosePieceQuantity || 0);
+      grouped.set(option.expiryDate, current);
+      return grouped;
+    }, new Map()).values());
     select.innerHTML = `<option value="">${escapeHtml(foundationT("app.inline.selectBatchExpiry"))}</option>${uniqueOptions.map((option) => {
       const value = encodeURIComponent(JSON.stringify({ expiryDate: option.expiryDate }));
-      const quantity = batchSource === "inventory-outbound" && entryMode === "Pieces" && option.pieceQuantity != null
+      const quantity = entryMode === "Pieces" && option.pieceQuantity != null
         ? foundationT("app.inline.pieceCount", { count: option.pieceQuantity })
         : foundationT("app.inline.packCount", { count: option.packQuantity });
-      const loose = batchSource === "inventory-outbound" && entryMode === "Pieces" && option.loosePieceQuantity > 0 ? `, ${foundationT("app.inline.loosePieceCount", { count: option.loosePieceQuantity })}` : "";
-      const label = `${renderDateOnly(option.expiryDate)}${batchSource === "inventory-outbound" ? ` / ${quantity}${loose}` : ""}`;
+      const loose = entryMode === "Pieces" && option.loosePieceQuantity > 0 ? `, ${foundationT("app.inline.loosePieceCount", { count: option.loosePieceQuantity })}` : "";
+      const label = `${renderDateOnly(option.expiryDate)} / ${quantity}${loose}`;
       return `<option value="${escapeHtml(value)}" data-loose-piece-quantity="${escapeHtml(String(option.loosePieceQuantity || 0))}">${escapeHtml(label)}</option>`;
     }).join("")}`;
     const matchingCurrent = Array.from(select.options).find(option => option.value && JSON.parse(decodeURIComponent(option.value)).expiryDate === currentExpiry);
@@ -6962,6 +6999,7 @@ async function refreshOperationStockOptions(row) {
       select.value = matchingCurrent.value;
     } else {
       select.value = "";
+      row.querySelector(".op-line-expiry").value = "";
     }
     syncOperationBatchEntryFields(row);
     syncOperationLinePackOpeningHint(row);
@@ -6969,6 +7007,7 @@ async function refreshOperationStockOptions(row) {
   } catch (exception) {
     if (exception?.name === "AbortError") return;
     select.innerHTML = `<option value="">${escapeHtml(foundationT("app.inline.failedToLoadBatches"))}</option>`;
+    row.querySelector(".op-line-expiry").value = "";
     syncOperationBatchEntryFields(row);
     notice(getFriendlyWorkspaceError(exception), "error");
   }
@@ -7377,7 +7416,10 @@ function validateOperationForm(type, lines) {
   const hasMerchant = Boolean(document.getElementById("op-merchant")?.value);
   const returnedLines = type === "Return" ? lines : type === "Change" ? lines.filter((line) => line.section === "ChangeOut") : [];
   const linkedReturnedLines = returnedLines.filter((line) => line.sourceOperationId || line.sourceOperationLineId || line.sourceBatchId || line.sourceOpenedPieceLotId);
-  if (linkedReturnedLines.some((line) => !line.sourceOperationId || !line.sourceOperationLineId || !line.sourceBatchId)) {
+  // Expiry is the user's stock selection. A source sale line can span several
+  // lots with that expiry, so requiring a particular source batch would turn
+  // an internal allocation detail into a lot-number requirement.
+  if (linkedReturnedLines.some((line) => !line.sourceOperationId || !line.sourceOperationLineId)) {
     return foundationT("app.message.selectOriginalSaleLineEveryReturnedLine");
   }
   if (returnedLines.some((line) => Number(line.normalQuantity || 0) > Number(line.entryMode === "Pieces" ? line.pieceQuantity : line.packQuantity))) return foundationT("app.inline.normalReturnQuantityInvalid");
@@ -9398,7 +9440,17 @@ async function approveAdjustment(id, paymentLogId = null) {
 
 function syncOperationBatchEntryFields(row) {
   const expiry = row.querySelector(".op-line-expiry");
-  if (expiry) expiry.required = true;
+  const stockOption = row.querySelector(".op-line-stock-option");
+  const type = document.getElementById("op-type")?.value || operationsUiState.operationType;
+  const useExpirySelection = type !== "InventoryReceipt";
+  if (expiry) {
+    expiry.hidden = useExpirySelection;
+    expiry.required = !useExpirySelection;
+  }
+  if (stockOption) {
+    stockOption.hidden = !useExpirySelection;
+    stockOption.required = useExpirySelection;
+  }
 }
 
 function mapSkuOption(sku) {

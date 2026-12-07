@@ -35,8 +35,8 @@ function makeRunData(prefix = "E2E") {
     mainLot: `${runId}-MAIN`,
     secondLot: `${runId}-SECOND`,
     badLot: `${runId}-NOT-SOLD`,
-    expiry: "2031-06-01",
-    secondExpiry: "2032-01-01"
+    expiry: "01/06/2031",
+    secondExpiry: "01/01/2032"
   };
 }
 
@@ -454,7 +454,41 @@ async function fillFirstOperationLine(page, options) {
   if (options.quantity) await row.locator(".op-line-qty").fill(options.quantity);
   if (options.price) await row.locator(".op-line-price").fill(options.price);
   const expiry = row.locator(".op-line-expiry");
-  if (options.expiry && await expiry.count() && await expiry.isEnabled()) await expiry.fill(options.expiry);
+  if (await row.locator(".op-line-stock-option").isVisible()) {
+    await selectOperationLineExpiry(row, options.expiry);
+  } else if (options.expiry && await expiry.count() && await expiry.isEnabled()) {
+    await expiry.fill(options.expiry);
+  }
+}
+
+async function selectOperationLineExpiry(row, expectedExpiry = null) {
+  const select = row.locator(".op-line-stock-option");
+  const normalize = (value) => {
+    const text = String(value || "").trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+    const parts = text.split("/");
+    return parts.length === 3 ? `${parts[2]}-${parts[1].padStart(2, "0")}-${parts[0].padStart(2, "0")}` : text;
+  };
+  const target = normalize(expectedExpiry);
+  await expect.poll(async () => select.locator("option").evaluateAll((options, expiry) => {
+    const available = Array.from(options).filter((option) => option.value);
+    if (expiry) {
+      return available.some((option) => {
+        try { return JSON.parse(decodeURIComponent(option.value)).expiryDate === expiry; }
+        catch { return false; }
+      });
+    }
+    return available.length > 0;
+  }, target), { timeout: 25_000 }).toBeTruthy();
+  const value = await select.locator("option").evaluateAll((options, expiry) => {
+    const available = Array.from(options).filter((option) => option.value);
+    const match = expiry ? available.find((option) => {
+      try { return JSON.parse(decodeURIComponent(option.value)).expiryDate === expiry; }
+      catch { return false; }
+    }) : available[0];
+    return match?.value || "";
+  }, target);
+  await select.selectOption(value);
 }
 
 async function selectOperationLineSku(row, textOrRegex) {
@@ -547,7 +581,7 @@ async function createChangeDraft(page, data, source = null) {
   await selectOperationLineSku(second, data.product);
   await second.locator(".op-line-qty").fill("1");
   await second.locator(".op-line-price").fill("100");
-  await second.locator(".op-line-expiry").fill(data.expiry);
+  await selectOperationLineExpiry(second, data.expiry);
   const sourcePatch = source?.id && source?.lineId
     ? async (route) => {
       const request = route.request();
@@ -765,6 +799,7 @@ module.exports = {
   runOperationActionByNumber,
   operationRowByNumber,
   selectOperationLineSku,
+  selectOperationLineExpiry,
   createChangeDraft,
   resetOperationEditor,
   fillFirstOperationLine,

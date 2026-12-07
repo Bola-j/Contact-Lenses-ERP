@@ -284,8 +284,7 @@ test("Operations return editor allows an unlinked merchant or retail return", as
   const row = page.locator(".line-editor-row").first();
   await selectOperationLineSku(row, data.product);
   await expect(row.locator(".op-line-source-line-field")).toBeHidden();
-  await expect(row.locator(".op-line-expiry")).toBeVisible();
-  await row.locator(".op-line-expiry").fill(data.expiry);
+  await expect(row.locator(".op-line-stock-option")).toBeVisible();
 
   await page.locator("#op-merchant").selectOption("");
   await expect(sourceSale).toHaveJSProperty("required", false);
