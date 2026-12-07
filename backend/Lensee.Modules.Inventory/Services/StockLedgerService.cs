@@ -991,7 +991,25 @@ public sealed class StockLedgerService
             else
             {
                 var batch = await FindBatchAsync(locationId, skuId, normalizedLot, expiryDate, cancellationToken);
-                if (batch is null) throw new InvalidOperationException("A stock batch is required for a positive loose-piece adjustment.");
+                if (batch is null)
+                {
+                    if (expiryDate is null) throw new InvalidOperationException("An expiry date is required for a positive loose-piece adjustment.");
+                    var now = _clock.EgyptNow;
+                    batch = new InventoryBatch
+                    {
+                        Id = Guid.NewGuid(),
+                        LocationId = locationId,
+                        SkuId = skuId,
+                        LotNumber = normalizedLot,
+                        ExpiryDate = expiryDate,
+                        Quantity = 0,
+                        Notes = "Stocktake positive adjustment",
+                        CreatedFrom = referenceOperationId,
+                        CreatedBy = userId,
+                        CreatedAt = now
+                    };
+                    _dbContext.InventoryBatches.Add(batch);
+                }
                 _dbContext.OpenedPieceLots.Add(new OpenedPieceLot { Id = Guid.NewGuid(), LocationId = locationId, SkuId = skuId, SourceBatchId = batch.Id, LotNumber = normalizedLot, BatchExpiryDate = expiryDate, OpenedDate = DateOnly.FromDateTime(_clock.EgyptNow), PieceExpiryDate = expiryDate, LoosePieceQuantity = delta, CreatedFrom = referenceOperationId, CreatedBy = userId, CreatedAt = _clock.EgyptNow });
             }
             AddTransaction(locationId, skuId, InventoryTransactionTypes.StocktakeAdjustment, delta, InventoryQuantityUnits.Piece, userId, referenceOperationId, _clock.EgyptNow);

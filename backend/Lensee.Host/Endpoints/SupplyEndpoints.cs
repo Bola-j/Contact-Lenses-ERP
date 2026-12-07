@@ -629,15 +629,15 @@ public static class SupplyEndpoints
                 .ToListAsync(ct);
             var prior = priorRows.ToDictionary(row => row.ShipmentLineId, row => row.ReceivedQuantity);
             if (lines.Any(x => x.ReceivedQuantity + prior.GetValueOrDefault(x.ShipmentLineId) > manifestById[x.ShipmentLineId].Quantity)) throw new ArgumentException("A receiving quantity exceeds the outstanding manifest quantity.");
+            if (lines.Any(x => x.ReceivedQuantity > 0 && x.ExpiryDate is null && manifestById[x.ShipmentLineId].ExpiryDate is null)) throw new ArgumentException("Each received SKU requires an expiry date.");
             var skuIds = lines.Select(x => manifestById[x.ShipmentLineId].SkuId).Distinct().ToArray();
             if (await catalog.Skus.CountAsync(x => skuIds.Contains(x.Id) && x.IsActive && x.Product.IsActive && x.Product.DeletedAt == null, ct) != skuIds.Length) throw new ArgumentException("A received SKU or product is inactive or unavailable.");
             var operation = new OperationLog { Id = Guid.NewGuid(), OperationNumber = $"OP-{now:yyyyMMddHHmmss}-{RandomNumberGenerator.GetInt32(100, 1000)}", OperationType = InventoryReceipt, Status = Received, DestinationLocationId = shipment.DestinationLocationId, Notes = $"Supply receipt {shipment.ShipmentNumber}. {session.Notes}".Trim(), CreatedBy = actor, CreatedAt = now, ConfirmedBy = actor, ConfirmedAt = now };
             foreach (var count in lines)
             {
                 var manifest = manifestById[count.ShipmentLineId];
-                var lot = count.LotNumber ?? manifest.LotNumber;
                 var expiry = count.ExpiryDate ?? manifest.ExpiryDate;
-                if (string.IsNullOrWhiteSpace(lot) || expiry is null) throw new ArgumentException("Each received SKU requires a batch number and expiry date.");
+                if (expiry is null) throw new ArgumentException("Each received SKU requires an expiry date.");
                 operation.OperationLines.Add(new OperationLine
                 {
                     Id = Guid.NewGuid(),
@@ -659,12 +659,12 @@ public static class SupplyEndpoints
                     ExceptionQuantity = 0,
                     NormalValue = 0m,
                     ExceptionValue = 0m,
-                    LotNumber = lot,
+                    LotNumber = TrimToNull(count.LotNumber) ?? TrimToNull(manifest.LotNumber),
                     ExpiryDate = expiry,
                     LineNotes = count.Notes ?? manifest.Notes
                 });
             }
-            await ledgerService.ReceiveSupplyBatchAsync(shipment.DestinationLocationId, lines.Select(x => { var m = manifestById[x.ShipmentLineId]; return new SupplyReceiptLine(m.SkuId, x.ReceivedQuantity, x.LotNumber ?? m.LotNumber!, x.ExpiryDate ?? m.ExpiryDate!.Value, x.Notes ?? m.Notes); }).ToArray(), actor, operation.Id, ct);
+            await ledgerService.ReceiveSupplyBatchAsync(shipment.DestinationLocationId, lines.Select(x => { var m = manifestById[x.ShipmentLineId]; return new SupplyReceiptLine(m.SkuId, x.ReceivedQuantity, TrimToNull(x.LotNumber) ?? TrimToNull(m.LotNumber), x.ExpiryDate ?? m.ExpiryDate!.Value, x.Notes ?? m.Notes); }).ToArray(), actor, operation.Id, ct);
             operation.InventoryReceiptHeader = new InventoryReceiptHeader { Id = Guid.NewGuid(), OperationId = operation.Id, SupplierName = shipment.SupplierName, InvoiceNumber = shipment.InvoiceNumber, ReceiptDate = now, SupplyShipmentId = shipment.Id, SupplyReceivingSessionId = session.Id };
             var version = new OperationVersion { Id = Guid.NewGuid(), OperationId = operation.Id, VersionNumber = 1, SnapshotData = JsonSerializer.Serialize(new { operation.OperationType, operation.Status, operation.DestinationLocationId, Lines = operation.OperationLines.Select(ToOperationLineSnapshot) }, JsonOptions), Reason = "Supply physical receipt", EditedBy = actor, EditedAt = now };
             operation.OperationVersions.Add(version); operations.OperationLogs.Add(operation); await PersistenceBoundary.CommitAsync(operations, ct); operation.CurrentVersionId = version.Id;
@@ -836,6 +836,11 @@ public static class SupplyEndpoints
                 errors[$"{nameof(request.Lines)}[{index}].{nameof(line.Quantity)}"] = ["Quantity must be greater than zero."];
             }
 
+            if (line.ExpiryDate is null)
+            {
+                errors[$"{nameof(request.Lines)}[{index}].{nameof(line.ExpiryDate)}"] = ["Expiry date is required."];
+            }
+
             if (!IsPackUnit(line.QuantityUnit))
             {
                 errors[$"{nameof(request.Lines)}[{index}].{nameof(line.QuantityUnit)}"] = ["Supply quantities are sealed packs only."];
@@ -851,10 +856,10 @@ public static class SupplyEndpoints
                 errors[$"{nameof(request.Lines)}[{index}].{nameof(line.Notes)}"] = ["Line notes cannot exceed 1000 characters."];
             }
 
-            var duplicateKey = $"{line.SkuId:N}|{TrimToNull(line.LotNumber)?.ToUpperInvariant() ?? ""}|{line.ExpiryDate?.ToString("O") ?? ""}";
+            var duplicateKey = $"{line.SkuId:N}|{line.ExpiryDate?.ToString("O") ?? ""}";
             if (!duplicateLineKeys.Add(duplicateKey))
             {
-                errors[$"{nameof(request.Lines)}[{index}]"] = ["Duplicate SKU, lot, and expiry lines must be combined."];
+                errors[$"{nameof(request.Lines)}[{index}]"] = ["Duplicate SKU and expiry lines must be combined."];
             }
 
             var quantity = Math.Max(0, line.Quantity);
@@ -893,6 +898,11 @@ public static class SupplyEndpoints
         if (shipment.Lines.Any(line => line.Quantity <= 0 || !IsPackUnit(line.QuantityUnit)))
         {
             errors[nameof(shipment.Lines)] = ["Every SKU line quantity must be greater than zero."];
+        }
+
+        if (shipment.Lines.Any(line => line.ExpiryDate is null))
+        {
+            errors[nameof(shipment.Lines)] = ["Every SKU line requires an expiry date."];
         }
 
 

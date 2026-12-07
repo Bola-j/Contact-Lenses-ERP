@@ -1138,9 +1138,9 @@ public static class OperationsEndpoints
         {
             errors[nameof(request.Lines)] = ["Allocation must include each Shopify operation line exactly once."];
         }
-        if (lines.Any(line => string.IsNullOrWhiteSpace(line.LotNumber) || line.ExpiryDate is null))
+        if (lines.Any(line => line.ExpiryDate is null))
         {
-            errors[nameof(request.Lines)] = ["Each Shopify line requires a batch code and expiry date."];
+            errors[nameof(request.Lines)] = ["Each Shopify line requires an expiry date."];
         }
 
         var lineById = operation.OperationLines.ToDictionary(line => line.Id);
@@ -1151,7 +1151,7 @@ public static class OperationsEndpoints
             var exists = await inventoryDbContext.InventoryBatches.AnyAsync(batch =>
                 batch.LocationId == sourceLocationId &&
                 batch.SkuId == operationLine.SkuId &&
-                batch.LotNumber == lotNumber &&
+                (lotNumber == null || batch.LotNumber == lotNumber) &&
                 batch.ExpiryDate == line.ExpiryDate,
                 cancellationToken);
             if (!exists)
@@ -2883,7 +2883,7 @@ public static class OperationsEndpoints
 
             var matchingBatches = batches
                 .Where(value => value.SkuId == line.SkuId &&
-                    NormalizeBlank(value.LotNumber) == NormalizeBlank(line.LotNumber) &&
+                    (NormalizeBlank(line.LotNumber) == null || NormalizeBlank(value.LotNumber) == NormalizeBlank(line.LotNumber)) &&
                     value.ExpiryDate == line.ExpiryDate)
                 .OrderBy(value => value.CreatedAt)
                 .ThenBy(value => value.Id)
@@ -3086,9 +3086,9 @@ public static class OperationsEndpoints
         {
             errors[nameof(request.Lines)] = ["Line quantity must be greater than zero."];
         }
-        if (request.Lines.Any(line => (operationType != Return && string.IsNullOrWhiteSpace(line.LotNumber)) || line.ExpiryDate is null))
+        if (request.Lines.Any(line => line.ExpiryDate is null))
         {
-            errors[nameof(request.Lines)] = ["Every operation line must include a batch code and expiry date selected through the batch / expiry control."];
+            errors[nameof(request.Lines)] = ["Every operation line must include an expiry date."];
         }
         if (request.Lines.Select(line => GetLineUniquenessKey(operationType, line)).Distinct().Count() != request.Lines.Count)
         {

@@ -3012,7 +3012,7 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         var stocktake = await create.Content.ReadFromJsonAsync<StocktakeDetailContract>();
         var response = await client.PutAsJsonAsync($"/api/v1/stocktakes/{stocktake!.Id}/lines", new
         {
-            lines = new[] { new { skuId = Guid.NewGuid(), physicalCount = 1 } }
+            lines = new[] { new { skuId = Guid.NewGuid(), physicalCount = 1, expiryDate = "2028-06-01" } }
         });
         var detail = await client.GetFromJsonAsync<StocktakeDetailContract>($"/api/v1/stocktakes/{stocktake.Id}");
 
@@ -3033,7 +3033,7 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         var stocktake = await create.Content.ReadFromJsonAsync<StocktakeDetailContract>();
         var response = await client.PutAsJsonAsync($"/api/v1/stocktakes/{stocktake!.Id}/lines", new
         {
-            lines = new[] { new { skuId = seed.SkuId, physicalCount = 1, physicalPackCount = 1, physicalPieceCount = 2 } }
+            lines = new[] { new { skuId = seed.SkuId, physicalCount = 1, physicalPackCount = 1, physicalPieceCount = 2, expiryDate = "2028-06-01" } }
         });
         var detail = await client.GetFromJsonAsync<StocktakeDetailContract>($"/api/v1/stocktakes/{stocktake.Id}");
 
@@ -3056,13 +3056,13 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         {
             lines = new[]
             {
-                new { skuId = seed.SkuId, physicalCount = 1, lotNumber = "A", expiryDate = "2028-06-01" },
-                new { skuId = seed.SkuId, physicalCount = 2, lotNumber = "A", expiryDate = "2028-06-01" }
+                new { skuId = seed.SkuId, physicalCount = 1, expiryDate = "2028-06-01" },
+                new { skuId = seed.SkuId, physicalCount = 2, expiryDate = "2028-06-01" }
             }
         });
         var blankSku = await client.PutAsJsonAsync($"/api/v1/stocktakes/{stocktake.Id}/lines", new
         {
-            lines = new[] { new { skuId = Guid.Empty, physicalCount = 1 } }
+            lines = new[] { new { skuId = Guid.Empty, physicalCount = 1, expiryDate = "2028-06-01" } }
         });
 
         Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
@@ -3081,11 +3081,11 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         var stocktake = await create.Content.ReadFromJsonAsync<StocktakeDetailContract>();
         var valid = await client.PutAsJsonAsync($"/api/v1/stocktakes/{stocktake!.Id}/lines", new
         {
-            lines = new[] { new { skuId = seed.SkuId, physicalCount = 1, physicalPackCount = 1, physicalPieceCount = 2 } }
+            lines = new[] { new { skuId = seed.SkuId, physicalCount = 1, physicalPackCount = 1, physicalPieceCount = 2, expiryDate = "2028-06-01" } }
         });
         var invalid = await client.PutAsJsonAsync($"/api/v1/stocktakes/{stocktake.Id}/lines", new
         {
-            lines = new[] { new { skuId = seed.SkuId, physicalCount = 1, physicalPackCount = -1, physicalPieceCount = 0 } }
+            lines = new[] { new { skuId = seed.SkuId, physicalCount = 1, physicalPackCount = -1, physicalPieceCount = 0, expiryDate = "2028-06-01" } }
         });
         var detail = await client.GetFromJsonAsync<StocktakeDetailContract>($"/api/v1/stocktakes/{stocktake.Id}");
 
@@ -3114,12 +3114,12 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         var stocktake = await create.Content.ReadFromJsonAsync<StocktakeDetailContract>();
         await client.PutAsJsonAsync($"/api/v1/stocktakes/{stocktake!.Id}/lines", new
         {
-            lines = new[] { new { skuId = seed.SkuId, physicalCount = 1 } }
+            lines = new[] { new { skuId = seed.SkuId, physicalCount = 1, expiryDate = "2028-06-01" } }
         });
         var confirm = await client.PostAsync($"/api/v1/stocktakes/{stocktake.Id}/confirm", null);
         var editConfirmed = await client.PutAsJsonAsync($"/api/v1/stocktakes/{stocktake.Id}/lines", new
         {
-            lines = new[] { new { skuId = seed.SkuId, physicalCount = 2 } }
+            lines = new[] { new { skuId = seed.SkuId, physicalCount = 2, expiryDate = "2028-06-01" } }
         });
 
         Assert.Equal(HttpStatusCode.BadRequest, confirmEmpty.StatusCode);
@@ -3268,7 +3268,7 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         {
             supplierName = "Imported Supplier",
             destinationLocationId = seed.MainLocationId,
-            lines = new[] { new { skuId = seed.SkuId, quantity = 5, unitPrice = (decimal?)100m } },
+            lines = new[] { new { skuId = seed.SkuId, quantity = 5, unitPrice = (decimal?)100m, expiryDate = "2028-06-01" } },
             costs = Array.Empty<object>()
         });
         using var created = JsonDocument.Parse(await create.Content.ReadAsStringAsync());
@@ -3348,7 +3348,7 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         {
             supplierName = "Receiving summary supplier",
             destinationLocationId = seed.MainLocationId,
-            lines = new[] { new { skuId = seed.SkuId, quantity = 3 } }
+            lines = new[] { new { skuId = seed.SkuId, quantity = 3, expiryDate = "2028-06-01" } }
         });
         using var created = JsonDocument.Parse(await create.Content.ReadAsStringAsync());
         var shipmentId = created.RootElement.GetProperty("id").GetGuid();
@@ -3375,7 +3375,7 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         {
             supplierName = "Assigned warehouse supplier",
             destinationLocationId = seed.MainLocationId,
-            lines = new[] { new { skuId = seed.SkuId, quantity = 2 } }
+            lines = new[] { new { skuId = seed.SkuId, quantity = 2, expiryDate = "2028-06-01" } }
         });
         Assert.Equal(HttpStatusCode.Created, create.StatusCode);
         using var created = JsonDocument.Parse(await create.Content.ReadAsStringAsync());
@@ -3416,7 +3416,7 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         var seed = await _factory.SeedAsync();
         using var client = _factory.CreateClient();
         client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.SupplyRead, LenseePermissions.SupplyWrite);
-        var created = await client.PostAsJsonAsync("/api/v1/supply/shipments", new { supplierName = "Paged supplier", destinationLocationId = seed.MainLocationId, lines = new[] { new { skuId = seed.SkuId, quantity = 4 } } });
+        var created = await client.PostAsJsonAsync("/api/v1/supply/shipments", new { supplierName = "Paged supplier", destinationLocationId = seed.MainLocationId, lines = new[] { new { skuId = seed.SkuId, quantity = 4, expiryDate = "2028-06-01" } } });
         using var shipmentJson = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
         var shipmentId = shipmentJson.RootElement.GetProperty("id").GetGuid();
         await client.PostAsync($"/api/v1/supply/shipments/{shipmentId}/confirm", null);
@@ -3439,7 +3439,7 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         var seed = await _factory.SeedAsync();
         using var admin = _factory.CreateClient();
         admin.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.SupplyRead, LenseePermissions.SupplyWrite, LenseePermissions.FinanceRead, LenseePermissions.FinanceExpenseCreate);
-        var created = await admin.PostAsJsonAsync("/api/v1/supply/shipments", new { supplierName = "Finance correction supplier", destinationLocationId = seed.MainLocationId, lines = new[] { new { skuId = seed.SkuId, quantity = 1 } } });
+        var created = await admin.PostAsJsonAsync("/api/v1/supply/shipments", new { supplierName = "Finance correction supplier", destinationLocationId = seed.MainLocationId, lines = new[] { new { skuId = seed.SkuId, quantity = 1, expiryDate = "2028-06-01" } } });
         using var shipment = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
         var shipmentId = shipment.RootElement.GetProperty("id").GetGuid();
         var log = await admin.GetAsync($"/api/v1/finance/supply-logs/by-shipment/{shipmentId}");
@@ -3484,7 +3484,7 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
 
         using var admin = _factory.CreateClient();
         admin.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.SupplyRead, LenseePermissions.SupplyWrite, LenseePermissions.FinanceRead, LenseePermissions.FinanceExpenseCreate);
-        var created = await admin.PostAsJsonAsync("/api/v1/supply/shipments", new { supplierName = "Installment validation supplier", destinationLocationId = seed.MainLocationId, lines = new[] { new { skuId = seed.SkuId, quantity = 1 } } });
+        var created = await admin.PostAsJsonAsync("/api/v1/supply/shipments", new { supplierName = "Installment validation supplier", destinationLocationId = seed.MainLocationId, lines = new[] { new { skuId = seed.SkuId, quantity = 1, expiryDate = "2028-06-01" } } });
         using var shipment = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
         var shipmentId = shipment.RootElement.GetProperty("id").GetGuid();
         var log = await admin.GetFromJsonAsync<JsonElement>($"/api/v1/finance/supply-logs/by-shipment/{shipmentId}");
@@ -3505,7 +3505,7 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         var seed = await _factory.SeedAsync();
         using var admin = _factory.CreateClient();
         admin.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.SupplyRead, LenseePermissions.SupplyWrite, LenseePermissions.FinanceRead, LenseePermissions.FinanceExpenseCreate);
-        var created = await admin.PostAsJsonAsync("/api/v1/supply/shipments", new { supplierName = "Installment lifecycle supplier", destinationLocationId = seed.MainLocationId, lines = new[] { new { skuId = seed.SkuId, quantity = 1 } } });
+        var created = await admin.PostAsJsonAsync("/api/v1/supply/shipments", new { supplierName = "Installment lifecycle supplier", destinationLocationId = seed.MainLocationId, lines = new[] { new { skuId = seed.SkuId, quantity = 1, expiryDate = "2028-06-01" } } });
         using var shipment = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
         var shipmentId = shipment.RootElement.GetProperty("id").GetGuid();
         var log = await admin.GetFromJsonAsync<JsonElement>($"/api/v1/finance/supply-logs/by-shipment/{shipmentId}");
