@@ -104,14 +104,9 @@ test.describe("Shopify company handoff through employee UI", () => {
       options.find((option) => option.textContent.trim() === location)?.value || "", stockLocation);
     expect(sourceId).toBeTruthy();
     await source.selectOption(sourceId);
-    const batch = line.locator(".op-line-stock-option");
-    await batch.click();
-    await batch.focus();
-    await expect.poll(async () => batch.locator("option").evaluateAll((options) =>
-      options.filter((option) => option.value && option.value !== "__new_batch__").length), { timeout: 20_000 }).toBeGreaterThan(0);
-    const selectedBatch = await batch.locator("option").evaluateAll((options) => options.find((option) => option.value && option.value !== "__new_batch__")?.value || "");
-    expect(selectedBatch).toBeTruthy();
-    await batch.selectOption(selectedBatch);
+    const expiry = line.locator(".op-line-expiry");
+    await expect(expiry).toBeVisible();
+    await expiry.fill(fixture.expiry);
     const allocation = page.waitForResponse((response) => response.request().method() === "PUT" &&
       new URL(response.url()).pathname.endsWith("/shopify-allocation"));
     await page.locator("#operation-submit-button").click();

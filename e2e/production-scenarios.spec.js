@@ -1,4 +1,4 @@
-﻿const { test, expect } = require("@playwright/test");
+const { test, expect } = require("@playwright/test");
 const {
   installApiBase,
   login,
@@ -44,7 +44,7 @@ async function createWholesaleSaleDraft(page, data, quantity, paymentMethod = "C
     skuText: data.product,
     quantity: String(quantity),
     price: "100",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     merchantText: data.merchant,
     paymentMethod,
     sourceText: /Roxy|Main/i
@@ -114,7 +114,7 @@ test("production: supply receive race increases destination stock once", async (
     type: "WarehouseTransfer",
     skuText: data.product,
     quantity: "2",
-    stockText: data.mainLot,
+    expiry: data.expiry,
     destinationText: /Retail|Online|Mohamed/i
   });
   const transferId = await latestOperationId(page, "WarehouseTransfer", "Draft");

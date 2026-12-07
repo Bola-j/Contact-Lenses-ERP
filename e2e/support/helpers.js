@@ -35,8 +35,8 @@ function makeRunData(prefix = "E2E") {
     mainLot: `${runId}-MAIN`,
     secondLot: `${runId}-SECOND`,
     badLot: `${runId}-NOT-SOLD`,
-    expiry: "01/06/2031",
-    secondExpiry: "01/01/2032"
+    expiry: "2031-06-01",
+    secondExpiry: "2032-01-01"
   };
 }
 
@@ -453,41 +453,8 @@ async function fillFirstOperationLine(page, options) {
   await selectOperationLineSku(row, options.skuText);
   if (options.quantity) await row.locator(".op-line-qty").fill(options.quantity);
   if (options.price) await row.locator(".op-line-price").fill(options.price);
-  if (options.stockText) {
-    await waitForStockOptions(row, options.stockText);
-    await selectOptionByText(row.locator(".op-line-stock-option"), options.stockText);
-  }
-  if (options.lot || options.expiry) {
-    await enableNewBatchEntryIfNeeded(row, options);
-  }
-  if (options.lot && await row.locator(".op-line-lot").isEnabled()) await row.locator(".op-line-lot").fill(options.lot);
-  if (options.expiry && await row.locator(".op-line-expiry").isEnabled()) await row.locator(".op-line-expiry").fill(options.expiry);
-}
-
-async function enableNewBatchEntryIfNeeded(row, options = {}) {
-  const lot = row.locator(".op-line-lot");
-  if (!await lot.isDisabled().catch(() => false)) {
-    return;
-  }
-
-  const stockOption = row.locator(".op-line-stock-option");
-  const existingBatchValue = await stockOption.locator("option").evaluateAll((elements, expected) => {
-    const match = Array.from(elements).find((option) => option.value && option.value !== "__new_batch__"
-      && (!expected.lot || option.textContent.includes(expected.lot))
-      && (!expected.expiry || option.textContent.includes(expected.expiry)));
-    return match?.value || null;
-  }, options);
-  if (existingBatchValue) {
-    await stockOption.selectOption(existingBatchValue);
-    return;
-  }
-  await expect.poll(async () => {
-    return await stockOption.locator("option").evaluateAll((options) =>
-      Array.from(options).some((option) => option.value === "__new_batch__"));
-  }, { timeout: 25_000 }).toBeTruthy();
-  await stockOption.selectOption("__new_batch__");
-  await expect(lot).toBeEnabled({ timeout: 10_000 });
-  await expect(row.locator(".op-line-expiry")).toBeEnabled({ timeout: 10_000 });
+  const expiry = row.locator(".op-line-expiry");
+  if (options.expiry && await expiry.count() && await expiry.isEnabled()) await expiry.fill(options.expiry);
 }
 
 async function selectOperationLineSku(row, textOrRegex) {
@@ -527,17 +494,6 @@ async function waitForOperationSkuOption(row, textOrRegex) {
       return Array.from(options).some((option) => re.test(option.textContent || ""));
     }, { source, flags });
   }, { timeout: 30_000 }).toBeTruthy();
-}
-
-async function waitForStockOptions(row, textOrRegex) {
-  const source = textOrRegex instanceof RegExp ? textOrRegex.source : escapeRegex(String(textOrRegex));
-  const flags = textOrRegex instanceof RegExp ? textOrRegex.flags : "i";
-  await expect.poll(async () => {
-    return await row.locator(".op-line-stock-option option").evaluateAll((options, args) => {
-      const re = new RegExp(args.source, args.flags);
-      return Array.from(options).some((option) => re.test(option.textContent || ""));
-    }, { source, flags });
-  }, { timeout: 25_000 }).toBeTruthy();
 }
 
 async function runLatestOperationAction(page, operationType, labelRegex, operationNumber = null) {
@@ -582,7 +538,6 @@ async function createChangeDraft(page, data, source = null) {
   await fillFirstOperationLine(page, {
     skuText: data.product,
     quantity: "1",
-    lot: data.mainLot,
     expiry: data.expiry,
     price: "100"
   });
@@ -592,8 +547,7 @@ async function createChangeDraft(page, data, source = null) {
   await selectOperationLineSku(second, data.product);
   await second.locator(".op-line-qty").fill("1");
   await second.locator(".op-line-price").fill("100");
-  await waitForStockOptions(second, data.mainLot);
-  await selectOptionByText(second.locator(".op-line-stock-option"), data.mainLot);
+  await second.locator(".op-line-expiry").fill(data.expiry);
   const sourcePatch = source?.id && source?.lineId
     ? async (route) => {
       const request = route.request();
@@ -811,7 +765,6 @@ module.exports = {
   runOperationActionByNumber,
   operationRowByNumber,
   selectOperationLineSku,
-  waitForStockOptions,
   createChangeDraft,
   resetOperationEditor,
   fillFirstOperationLine,
