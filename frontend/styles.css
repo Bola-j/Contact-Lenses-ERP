@@ -3934,12 +3934,12 @@ html[dir="rtl"] .category-tree-chevron.is-collapsed {
 @media (max-width: 820px) {
   .app-shell {
     grid-template-areas: "workspace";
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   html[dir="rtl"] .app-shell {
     grid-template-areas: "workspace";
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .workspace {
@@ -6254,6 +6254,10 @@ html[dir="rtl"] .nav-badge { margin-inline-start: auto; margin-inline-end: 0; }
 
 /* Shared viewport sizing: let existing layouts contract naturally on phones. */
 @media (max-width: 820px) {
+  .workspace-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .app-shell,
   .workspace,
   .view,
@@ -6310,6 +6314,51 @@ html[dir="rtl"] .nav-badge { margin-inline-start: auto; margin-inline-end: 0; }
   img,
   video,
   canvas { max-width: 100%; }
+
+  .finance-workspace,
+  .finance-workspace > *,
+  .finance-workspace .workspace-panel,
+  .finance-workspace .section-head,
+  .finance-workspace .section-head > *,
+  .finance-workspace .daily-finance-controls,
+  .finance-workspace #finance-executive-summary,
+  .finance-workspace .finance-metrics,
+  .finance-workspace .finance-ledger-layout {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .finance-workspace { width: 100%; }
+
+  .finance-workspace .finance-ledger-layout,
+  .finance-workspace .section-head,
+  .finance-workspace .daily-finance-controls,
+  .finance-workspace .section-head .compact-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+  }
+
+  .finance-workspace .daily-finance-controls > *,
+  .finance-workspace .section-head .compact-form > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  #view .workspace-panel:has(#finance-summary-from) .section-head,
+  #view .daily-finance-metrics .section-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+  }
+
+  #view .workspace-panel:has(#finance-summary-from) .section-head > *,
+  #view .daily-finance-metrics .section-head > *,
+  #view .daily-finance-controls {
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+  }
 }
 
 @media (max-width: 480px) {
