@@ -25,7 +25,7 @@ public sealed class CsvDocumentRenderer : IDocumentRenderer
                 foreach (var row in table.Rows)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var values = row.Cells.Select((cell, index) => Escape(CellText(cell, index < table.Columns.Count ? table.Columns[index] : null)));
+                    var values = row.Cells.Select((cell, index) => Escape(CellText(cell, index < table.Columns.Count ? table.Columns[index] : null, document.Metadata.Language)));
                     await writer.WriteLineAsync(string.Join(',', values));
                 }
                 if (tableIndex < document.Tables.Count - 1) await writer.WriteLineAsync();
@@ -35,7 +35,7 @@ public sealed class CsvDocumentRenderer : IDocumentRenderer
         return new RenderedDocument(stream, "text/csv; charset=utf-8", "csv");
     }
 
-    private static string CellText(DocumentCell cell, TableColumn? column) => cell switch
+    private static string CellText(DocumentCell cell, TableColumn? column, DocumentLanguage language) => cell switch
     {
         DocumentCell.Text text => SecureText(text.Value),
         DocumentCell.Code code => SecureText(code.Value),
@@ -46,7 +46,7 @@ public sealed class CsvDocumentRenderer : IDocumentRenderer
         DocumentCell.Percentage percentage => percentage.Value.ToString(column?.NumberFormat ?? "0.00%", CultureInfo.InvariantCulture),
         DocumentCell.Date date => date.Value.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture),
         DocumentCell.DateTimeValue dateTime => dateTime.Value.ToString("dd/MM/yyyy HH:mm:ss", CultureInfo.InvariantCulture),
-        DocumentCell.Boolean boolean => boolean.Value ? "true" : "false",
+        DocumentCell.Boolean boolean => language == DocumentLanguage.Arabic ? (boolean.Value ? "نعم" : "لا") : (boolean.Value ? "Yes" : "No"),
         _ => string.Empty
     };
 

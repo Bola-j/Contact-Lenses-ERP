@@ -118,6 +118,27 @@ namespace Lensee.Modules.Operations.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("merchant_id");
 
+                    b.Property<string>("NoStockApprovalNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("no_stock_approval_note");
+
+                    b.Property<DateTime?>("NoStockApprovalApprovedAt")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("no_stock_approval_approved_at");
+
+                    b.Property<Guid?>("NoStockApprovalApprovedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("no_stock_approval_approved_by");
+
+                    b.Property<DateTime?>("NoStockApprovalRequestedAt")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("no_stock_approval_requested_at");
+
+                    b.Property<Guid?>("NoStockApprovalRequestedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("no_stock_approval_requested_by");
+
                     b.Property<string>("ResolutionNote")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
@@ -346,6 +367,13 @@ namespace Lensee.Modules.Operations.Migrations
                     b.Property<int?>("PiecesPerPackSnapshot")
                         .HasColumnType("integer")
                         .HasColumnName("pieces_per_pack_snapshot");
+
+                    b.Property<Guid?>("ProductIdSnapshot").HasColumnType("uuid").HasColumnName("product_id_snapshot");
+                    b.Property<string>("ProductTypeSnapshot").HasMaxLength(50).HasColumnType("character varying(50)").HasColumnName("product_type_snapshot");
+                    b.Property<string>("ColorNameSnapshot").HasMaxLength(100).HasColumnType("character varying(100)").HasColumnName("color_name_snapshot");
+                    b.Property<string>("PowerSignSnapshot").HasMaxLength(5).HasColumnType("character varying(5)").HasColumnName("power_sign_snapshot");
+                    b.Property<decimal?>("PowerValueSnapshot").HasPrecision(8, 2).HasColumnType("numeric(8,2)").HasColumnName("power_value_snapshot");
+                    b.Property<string>("SizeSnapshot").HasMaxLength(100).HasColumnType("character varying(100)").HasColumnName("size_snapshot");
 
                     b.Property<string>("PricingMode")
                         .HasMaxLength(20)
@@ -611,7 +639,7 @@ namespace Lensee.Modules.Operations.Migrations
                         {
                             t.HasCheckConstraint("chk_operation_source_allocation_entry_mode", "entry_mode in ('Packs','Pieces')");
 
-                            t.HasCheckConstraint("chk_operation_source_allocation_piece_lot", "entry_mode = 'Packs' or source_opened_piece_lot_id is not null");
+                            t.HasCheckConstraint("chk_operation_source_allocation_piece_lot", "entry_mode = 'Packs' or source_opened_piece_lot_id is not null or source_batch_id is not null");
 
                             t.HasCheckConstraint("chk_operation_source_allocation_quantity", "quantity > 0");
                         });
@@ -666,6 +694,11 @@ namespace Lensee.Modules.Operations.Migrations
                         .HasColumnType("numeric(18,4)")
                         .HasDefaultValue(0m)
                         .HasColumnName("cod_charge");
+
+                    b.Property<string>("CodChargeDisposition")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("cod_charge_disposition");
 
                     b.Property<string>("CodChargeOverrideReason")
                         .HasMaxLength(500)
@@ -760,26 +793,6 @@ namespace Lensee.Modules.Operations.Migrations
                     b.Property<Guid?>("FinanceAccountId")
                         .HasColumnType("uuid")
                         .HasColumnName("finance_account_id");
-
-                    b.Property<Guid?>("FinancialClosureProposalId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("financial_closure_proposal_id");
-
-                    b.Property<string>("FinancialClosureStatus")
-                        .IsRequired()
-                        .ValueGeneratedOnAdd()
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)")
-                        .HasDefaultValue("Open")
-                        .HasColumnName("financial_closure_status");
-
-                    b.Property<DateTime?>("FinanciallyClosedAt")
-                        .HasColumnType("timestamp without time zone")
-                        .HasColumnName("financially_closed_at");
-
-                    b.Property<Guid?>("FinanciallyClosedBy")
-                        .HasColumnType("uuid")
-                        .HasColumnName("financially_closed_by");
 
                     b.Property<bool>("IsDeleted")
                         .ValueGeneratedOnAdd()
@@ -968,8 +981,6 @@ namespace Lensee.Modules.Operations.Migrations
 
                     b.ToTable("operation_logs", "operations", t =>
                         {
-                            t.HasCheckConstraint("chk_op_financial_closure_status", "financial_closure_status in ('Open','FinanciallyClosed')");
-
                             t.HasCheckConstraint("chk_op_payment_method", "payment_method is null or payment_method in ('CashHandToHand','CashTransaction','BankTransfer','Wallet')");
 
                             t.HasCheckConstraint("chk_op_status", "status in ('Draft','PendingApproval','Approved','Confirmed','Completed','Reserved','Shipped','Received','Cancelled','Rejected','Dispatched','Delivered','FailedDelivery')");

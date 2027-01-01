@@ -29,6 +29,7 @@ public static class InventoryEndpoints
         group.MapGet("/locations", ListLocationsAsync).RequireAuthorization("inventory.read");
         group.MapPost("/locations", CreateLocationAsync).RequireAuthorization("primary-admin");
         group.MapGet("/stock-balances", ListStockBalancesAsync).RequireAuthorization("inventory.read");
+        group.MapGet("/filter-products", ListFilterProductsAsync).RequireAuthorization("inventory.read");
         group.MapGet("/stock-colors", ListStockColorsAsync).RequireAuthorization("inventory.read");
         group.MapGet("/product-totals", ListProductTotalsAsync).RequireAuthorization("inventory.read");
         group.MapGet("/stock-balances/{locationId:guid}/{skuId:guid}", GetStockBalanceAsync).RequireAuthorization("inventory.read");
@@ -37,6 +38,8 @@ public static class InventoryEndpoints
         group.MapGet("/available-sku-ids", ListAvailableSkuIdsAsync).RequireAuthorization("inventory.read");
         group.MapPut("/stock-balances/{locationId:guid}/{skuId:guid}/target", SetTargetQuantityAsync).RequireAuthorization("inventory.write");
         group.MapGet("/batches", ListBatchesAsync).RequireAuthorization("inventory.read");
+        group.MapGet("/batch-expiry-groups", ListBatchExpiryGroupsAsync).RequireAuthorization("inventory.read");
+        group.MapGet("/piece-lots", ListPieceLotsAsync).RequireAuthorization("inventory.read");
         group.MapGet("/batches/{id:guid}", GetBatchByIdAsync).RequireAuthorization("inventory.read");
         group.MapPost("/batches/{id:guid}/quarantine/release", ReleaseQuarantinedBatchAsync).RequireAuthorization("inventory.write");
         group.MapPost("/batches/{id:guid}/quarantine/write-off", WriteOffQuarantinedBatchAsync).RequireAuthorization("inventory.write");
@@ -124,9 +127,9 @@ public static class InventoryEndpoints
         {
             errors[nameof(request.Name)] = ["Warehouse name is required."];
         }
-        if (locationType is null)
+        if (locationType is not ("MainWarehouse" or "SubWarehouse"))
         {
-            errors[nameof(request.LocationType)] = ["Location type must be MainWarehouse, SubWarehouse, Retail, or Online."];
+            errors[nameof(request.LocationType)] = ["Location type must be MainWarehouse or SubWarehouse."];
         }
         if (errors.Count > 0)
         {
@@ -174,8 +177,27 @@ public static class InventoryEndpoints
         return Results.Created("/api/v1/inventory/locations", new LocationResponse(location.Id, location.Name, location.LocationType, location.IsActive));
     }
 
+    private static async Task<IResult> ListFilterProductsAsync(
+        CatalogDbContext catalogDbContext, CancellationToken cancellationToken)
+    {
+        var products = await catalogDbContext.Products.AsNoTracking()
+            .Where(product => product.DeletedAt == null)
+            .OrderBy(product => product.Name).ThenBy(product => product.Id)
+            .Select(product => new { product.Id, product.Name })
+            .ToListAsync(cancellationToken);
+        return Results.Ok(products);
+    }
+
+    private static Task<Guid[]> LoadProductSkuIdsAsync(
+        CatalogDbContext catalogDbContext, Guid productId, CancellationToken cancellationToken) =>
+        catalogDbContext.Skus.AsNoTracking()
+            .Where(sku => sku.ProductId == productId)
+            .Select(sku => sku.Id)
+            .ToArrayAsync(cancellationToken);
+
     private static async Task<IResult> ListStockBalancesAsync(
         Guid? locationId,
+        Guid? productId,
         Guid? skuId,
         string? colorName,
         bool? includeZeroStock,
@@ -204,6 +226,11 @@ public static class InventoryEndpoints
         {
             query = query.Where(balance => balance.SkuId == skuId.Value);
         }
+        var productSkuIds = productId is { } balanceProductId
+            ? await LoadProductSkuIdsAsync(catalogDbContext, balanceProductId, cancellationToken)
+            : null;
+        if (productSkuIds is not null) query = query.Where(balance => productSkuIds.Contains(balance.SkuId));
+
         var transparentColour = string.Equals(colorName, "__transparent__", StringComparison.Ordinal);
         if (!string.IsNullOrWhiteSpace(colorName))
         {
@@ -219,19 +246,51 @@ public static class InventoryEndpoints
 
         if (includeZeroStock != true)
         {
-            var total = await query.CountAsync(cancellationToken);
-            var pageRows = await query
-                .OrderBy(balance => balance.Location.Name)
-                .ThenBy(balance => balance.SkuId)
-                .ThenBy(balance => balance.Id)
-                .Skip(request.Skip)
-                .Take(request.PageSize)
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var pieceQuery = inventoryDbContext.OpenedPieceLots.AsNoTracking()
+                .Where(lot => lot.LoosePieceQuantity > 0 && (lot.PieceExpiryDate == null || lot.PieceExpiryDate >= today));
+            if (scopedLocationId.HasValue) pieceQuery = pieceQuery.Where(lot => lot.LocationId == scopedLocationId.Value);
+            if (productSkuIds is not null) pieceQuery = pieceQuery.Where(lot => productSkuIds.Contains(lot.SkuId));
+            if (skuId.HasValue) pieceQuery = pieceQuery.Where(lot => lot.SkuId == skuId.Value);
+            if (!string.IsNullOrWhiteSpace(colorName))
+            {
+                var matchingIds = await (transparentColour
+                    ? catalogDbContext.Skus.AsNoTracking().Where(sku => sku.ColorName == null || sku.ColorName == "")
+                    : catalogDbContext.Skus.AsNoTracking().Where(sku => sku.ColorName == colorName))
+                    .Select(sku => sku.Id).ToListAsync(cancellationToken);
+                pieceQuery = pieceQuery.Where(lot => matchingIds.Contains(lot.SkuId));
+            }
+            var keys = query.Select(balance => new { balance.LocationId, balance.SkuId, LocationName = balance.Location.Name })
+                .Concat(pieceQuery.Select(lot => new { lot.LocationId, lot.SkuId, LocationName = lot.Location.Name })).Distinct();
+            var orderedKeys = await keys.OrderBy(key => key.LocationName).ThenBy(key => key.LocationId)
+                .ThenBy(key => key.SkuId).ToListAsync(cancellationToken);
+            var allSkuLookup = await LoadSkuLookupAsync(catalogDbContext, orderedKeys.Select(key => key.SkuId), cancellationToken);
+            var pageKeys = orderedKeys
+                .OrderBy(key => key.LocationName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(key => allSkuLookup.GetValueOrDefault(key.SkuId)?.ProductName ?? "", StringComparer.OrdinalIgnoreCase)
+                .ThenBy(key => allSkuLookup.GetValueOrDefault(key.SkuId)?.ColorName ?? "", StringComparer.OrdinalIgnoreCase)
+                .ThenBy(key => SignedPower(allSkuLookup.GetValueOrDefault(key.SkuId)?.PowerSign, allSkuLookup.GetValueOrDefault(key.SkuId)?.PowerValue).HasValue ? 0 : 1)
+                .ThenBy(key => SignedPower(allSkuLookup.GetValueOrDefault(key.SkuId)?.PowerSign, allSkuLookup.GetValueOrDefault(key.SkuId)?.PowerValue))
+                .ThenBy(key => allSkuLookup.GetValueOrDefault(key.SkuId)?.SkuCode ?? "", StringComparer.OrdinalIgnoreCase)
+                .Skip(request.Skip).Take(request.PageSize).ToList();
+            var total = orderedKeys.Count;
+            var stockLocationIds = pageKeys.Select(key => key.LocationId).Distinct().ToArray();
+            var stockSkuIds = pageKeys.Select(key => key.SkuId).Distinct().ToArray();
+            var stockBalances = await inventoryDbContext.StockBalances.AsNoTracking().Include(balance => balance.Location)
+                .Where(balance => stockLocationIds.Contains(balance.LocationId) && stockSkuIds.Contains(balance.SkuId))
                 .ToListAsync(cancellationToken);
-            var pageSkuLookup = await LoadSkuLookupAsync(catalogDbContext, pageRows.Select(row => row.SkuId), cancellationToken);
-            var pageLoosePieces = await LoadLoosePiecesAsync(inventoryDbContext, pageRows.Select(row => (row.LocationId, row.SkuId)), cancellationToken);
-            var pageResponse = pageRows
-                .Select(balance => ToResponse(balance, pageSkuLookup, pageLoosePieces.GetValueOrDefault((balance.LocationId, balance.SkuId))))
-                .ToList();
+            var stockByKey = stockBalances.ToDictionary(balance => (balance.LocationId, balance.SkuId));
+            var locationsById = await inventoryDbContext.Locations.AsNoTracking()
+                .Where(location => stockLocationIds.Contains(location.Id)).ToDictionaryAsync(location => location.Id, cancellationToken);
+            var pageSkuLookup = await LoadSkuLookupAsync(catalogDbContext, stockSkuIds, cancellationToken);
+            var pieceCounts = await LoadLoosePieceCountsAsync(inventoryDbContext, pageKeys.Select(key => (key.LocationId, key.SkuId)), cancellationToken);
+            var pageResponse = pageKeys.Select(key =>
+            {
+                var pieces = pieceCounts.GetValueOrDefault((key.LocationId, key.SkuId));
+                return stockByKey.TryGetValue((key.LocationId, key.SkuId), out var balance)
+                    ? ToResponse(balance, pageSkuLookup, pieces.Available, pieces.Held)
+                    : ToZeroStockResponse(locationsById[key.LocationId], pageSkuLookup[key.SkuId], pieces.Available, pieces.Held);
+            }).ToList();
 
             return Results.Ok(new PagedResult<StockBalanceResponse>(pageResponse, request.Page, request.PageSize, total));
         }
@@ -248,12 +307,18 @@ public static class InventoryEndpoints
         {
             skuQuery = skuQuery.Where(sku => sku.Id == skuId.Value);
         }
+        if (productId.HasValue) skuQuery = skuQuery.Where(sku => sku.ProductId == productId.Value);
         if (!string.IsNullOrWhiteSpace(colorName))
         {
             skuQuery = transparentColour
                 ? skuQuery.Where(sku => sku.ColorName == null || sku.ColorName == "")
                 : skuQuery.Where(sku => sku.ColorName == colorName);
         }
+        skuQuery = skuQuery.OrderBy(sku => sku.Product.Name)
+            .ThenBy(sku => sku.ColorName ?? "")
+            .ThenBy(sku => sku.PowerValue == null || (sku.PowerValue != 0 && sku.PowerSign != "-" && sku.PowerSign != "+") ? 1 : 0)
+            .ThenBy(sku => sku.PowerSign == "-" ? -sku.PowerValue : sku.PowerValue)
+            .ThenBy(sku => sku.SkuCode);
         var skuCount = await skuQuery.CountAsync(cancellationToken);
         var totalCount = checked(locations.Count * skuCount);
         var pageCombinations = new List<(Location Location, SkuLookup Sku)>(request.PageSize);
@@ -266,9 +331,8 @@ public static class InventoryEndpoints
             var to = Math.Min(pageEnd, locationStart + skuCount);
             if (from >= to) continue;
             var segment = await skuQuery
-                .OrderBy(sku => sku.SkuCode).ThenBy(sku => sku.Id)
                 .Skip(from - locationStart).Take(to - from)
-                .Select(sku => new SkuLookup(sku.Id, sku.ProductId, sku.SkuCode, sku.Product.Name, sku.Product.CategoryId, sku.Product.Category.Name, sku.Product.PiecesPerPack, sku.Product.SellMode, sku.Product.OpenedExpiryDuration, sku.Product.SealedExpiryDuration, sku.Product.OpenedExpiryRate, true))
+                .Select(sku => new SkuLookup(sku.Id, sku.ProductId, sku.SkuCode, sku.Product.Name, sku.Product.CategoryId, sku.Product.Category.Name, sku.Product.PiecesPerPack, sku.Product.SellMode, sku.Product.OpenedExpiryDuration, sku.Product.SealedExpiryDuration, sku.Product.OpenedExpiryRate, true, sku.ColorName, sku.PowerSign, sku.PowerValue))
                 .ToListAsync(cancellationToken);
             pageCombinations.AddRange(segment.Select(sku => (locations[locationIndex], sku)));
         }
@@ -279,18 +343,27 @@ public static class InventoryEndpoints
             .Where(balance => pageLocationIds.Contains(balance.LocationId) && pageSkuIds.Contains(balance.SkuId))
             .ToListAsync(cancellationToken);
         var balancesByKey = pageBalances.ToDictionary(balance => (balance.LocationId, balance.SkuId));
-        var loosePieces = await LoadLoosePiecesAsync(inventoryDbContext, pageCombinations.Select(value => (value.Location.Id, value.Sku.Id)), cancellationToken);
+        var loosePieces = await LoadLoosePieceCountsAsync(inventoryDbContext, pageCombinations.Select(value => (value.Location.Id, value.Sku.Id)), cancellationToken);
         var skuLookup = pageCombinations.Select(value => value.Sku).DistinctBy(value => value.Id).ToDictionary(value => value.Id);
         var pageItems = pageCombinations.Select(value =>
-            balancesByKey.TryGetValue((value.Location.Id, value.Sku.Id), out var balance)
-                ? ToResponse(balance, skuLookup, loosePieces.GetValueOrDefault((value.Location.Id, value.Sku.Id)))
-                : ToZeroStockResponse(value.Location, value.Sku)).ToList();
+    {
+        var pieces = loosePieces.GetValueOrDefault((value.Location.Id, value.Sku.Id));
+        return balancesByKey.TryGetValue((value.Location.Id, value.Sku.Id), out var balance)
+            ? ToResponse(balance, skuLookup, pieces.Available, pieces.Held)
+            : ToZeroStockResponse(value.Location, value.Sku, pieces.Available, pieces.Held);
+    }).OrderBy(value => value.LocationName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(value => skuLookup[value.SkuId].ProductName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(value => skuLookup[value.SkuId].ColorName ?? "", StringComparer.OrdinalIgnoreCase)
+            .ThenBy(value => SignedPower(skuLookup[value.SkuId].PowerSign, skuLookup[value.SkuId].PowerValue).HasValue ? 0 : 1)
+            .ThenBy(value => SignedPower(skuLookup[value.SkuId].PowerSign, skuLookup[value.SkuId].PowerValue))
+            .ThenBy(value => value.SkuCode, StringComparer.OrdinalIgnoreCase).ToList();
 
         return Results.Ok(new PagedResult<StockBalanceResponse>(pageItems, request.Page, request.PageSize, totalCount));
     }
 
     private static async Task<IResult> ListStockColorsAsync(
         Guid? locationId,
+        Guid? productId,
         Guid? skuId,
         InventoryDbContext inventoryDbContext,
         CatalogDbContext catalogDbContext,
@@ -305,6 +378,7 @@ public static class InventoryEndpoints
         var skus = catalogDbContext.Skus.AsNoTracking()
             .Where(sku => sku.IsActive && sku.DeletedAt == null && sku.Product.IsActive && sku.Product.DeletedAt == null);
         if (skuId.HasValue) skus = skus.Where(sku => sku.Id == skuId.Value);
+        if (productId.HasValue) skus = skus.Where(sku => sku.ProductId == productId.Value);
         var colors = await skus.Select(sku => sku.ColorName).Distinct().ToListAsync(cancellationToken);
         var hasTransparent = colors.Any(string.IsNullOrWhiteSpace);
         var namedColors = colors.Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => value!).OrderBy(value => value).ToList();
@@ -372,6 +446,7 @@ public static class InventoryEndpoints
 
     private static async Task<IResult> ListProductTotalsAsync(
         Guid? locationId,
+        Guid? productId,
         Guid? categoryId,
         bool? includeProducts,
         InventoryDbContext inventoryDbContext,
@@ -392,6 +467,11 @@ public static class InventoryEndpoints
             query = query.Where(balance => balance.LocationId == scopedLocationId.Value);
         }
 
+        var productSkuIds = productId is { } selectedProductId
+            ? await LoadProductSkuIdsAsync(catalogDbContext, selectedProductId, cancellationToken)
+            : null;
+        if (productSkuIds is not null) query = query.Where(balance => productSkuIds.Contains(balance.SkuId));
+
         var balances = await query
             .GroupBy(balance => balance.SkuId)
             .Select(group => new { SkuId = group.Key, AvailableQty = group.Sum(balance => balance.AvailableQty) })
@@ -403,6 +483,7 @@ public static class InventoryEndpoints
         {
             looseQuery = looseQuery.Where(lot => lot.LocationId == scopedLocationId.Value);
         }
+        if (productSkuIds is not null) looseQuery = looseQuery.Where(lot => productSkuIds.Contains(lot.SkuId));
         var looseRows = await looseQuery.ToListAsync(cancellationToken);
         var looseHolds = await LoadActiveLoosePieceHoldsAsync(inventoryDbContext, looseRows.Select(x => x.Id).ToArray(), cancellationToken);
         var loosePieces = looseRows.GroupBy(lot => lot.SkuId)
@@ -493,6 +574,7 @@ public static class InventoryEndpoints
         Guid locationId,
         Guid skuId,
         string? entryMode,
+        bool? includeExpired,
         Guid? shopifyOperationId,
         InventoryDbContext inventoryDbContext,
         CatalogDbContext catalogDbContext,
@@ -526,6 +608,9 @@ public static class InventoryEndpoints
         }
 
         var today = DateOnly.FromDateTime(clock.EgyptNow);
+        var allowExpired = includeExpired == true &&
+            LenseeRoles.Normalize(currentUser.Role) is LenseeRoles.Admin or LenseeRoles.ERPAdmin;
+        if (includeExpired == true && !allowExpired) return Results.Forbid();
         var reservedByBatch = await LoadReservedBatchQuantitiesAsync(operationsDbContext, locationId, cancellationToken);
         var batches = await inventoryDbContext.InventoryBatches
             .Where(batch =>
@@ -534,7 +619,7 @@ public static class InventoryEndpoints
                 batch.Quantity > 0 &&
                 !batch.IsQuarantined &&
                 batch.ExpiryDate != null &&
-                batch.ExpiryDate >= today)
+                (allowExpired || batch.ExpiryDate >= today))
             .OrderBy(batch => batch.ExpiryDate == null)
             .ThenBy(batch => batch.ExpiryDate)
             .ThenBy(batch => batch.LotNumber)
@@ -559,13 +644,15 @@ public static class InventoryEndpoints
                 lot.SkuId == skuId &&
                 lot.LoosePieceQuantity > 0 &&
                 lot.PieceExpiryDate != null &&
-                lot.PieceExpiryDate >= today)
+                (allowExpired || lot.PieceExpiryDate >= today))
             .ToListAsync(cancellationToken);
         var looseHolds = await LoadActiveLoosePieceHoldsAsync(inventoryDbContext, looseLots.Select(x => x.Id).ToArray(), cancellationToken);
         var looseByKey = looseLots.GroupBy(lot => (LotNumber: NormalizeBlank(lot.LotNumber), ExpiryDate: lot.BatchExpiryDate))
             .ToDictionary(group => group.Key, group => group.Sum(lot => Math.Max(0, lot.LoosePieceQuantity - looseHolds.GetValueOrDefault(lot.Id))));
 
-        var allowsPieces = AllowsPieceDisplay(location.LocationType);
+        var allowsPieces = AllowsPieceDisplay(location.LocationType) ||
+            (string.Equals(entryMode, "Pieces", StringComparison.OrdinalIgnoreCase) &&
+             !string.Equals(sku.Product.SellMode, "SealedPackOnly", StringComparison.OrdinalIgnoreCase));
         var piecesPerPack = sku.Product.PiecesPerPack.GetValueOrDefault();
         var requestedPieces = string.Equals(entryMode, "Pieces", StringComparison.OrdinalIgnoreCase);
         var keys = packGroups.Keys.Concat(looseByKey.Keys)
@@ -582,7 +669,7 @@ public static class InventoryEndpoints
                 looseByKey.TryGetValue(key, out var loosePieceQuantity);
                 int? pieceQuantity = allowsPieces && piecesPerPack > 0
                     ? packQuantity * piecesPerPack + loosePieceQuantity
-                    : null;
+                    : (allowsPieces && loosePieceQuantity > 0 ? loosePieceQuantity : null);
                 return new StockOptionResponse(
                     locationId,
                     skuId,
@@ -689,6 +776,109 @@ public static class InventoryEndpoints
         return Results.NoContent();
     }
 
+    private static async Task<IResult> ListBatchExpiryGroupsAsync(
+        Guid? locationId,
+        Guid? productId, Guid? skuId, string? colorName, bool? includeEmpty, int? page, int? pageSize,
+        InventoryDbContext inventoryDbContext, CatalogDbContext catalogDbContext, OperationsDbContext operationsDbContext,
+        ICurrentUser currentUser, IClock clock, CancellationToken cancellationToken)
+    {
+        if (!TryResolveLocationScope(currentUser, locationId, out var scopedLocationId, out var forbidden))
+            return forbidden;
+
+        var request = new PageRequest(page ?? 1, pageSize ?? 25);
+        var batchQuery = inventoryDbContext.InventoryBatches.AsNoTracking().Include(batch => batch.Location).AsQueryable();
+        var pieceQuery = inventoryDbContext.OpenedPieceLots.AsNoTracking().Include(lot => lot.Location)
+            .Where(lot => lot.LoosePieceQuantity > 0);
+        if (scopedLocationId.HasValue)
+        {
+            batchQuery = batchQuery.Where(batch => batch.LocationId == scopedLocationId.Value);
+            pieceQuery = pieceQuery.Where(lot => lot.LocationId == scopedLocationId.Value);
+        }
+        if (skuId.HasValue)
+        {
+            batchQuery = batchQuery.Where(batch => batch.SkuId == skuId.Value);
+            pieceQuery = pieceQuery.Where(lot => lot.SkuId == skuId.Value);
+        }
+        if (productId is { } selectedProductId)
+        {
+            var productSkuIds = await LoadProductSkuIdsAsync(catalogDbContext, selectedProductId, cancellationToken);
+            batchQuery = batchQuery.Where(batch => productSkuIds.Contains(batch.SkuId));
+            pieceQuery = pieceQuery.Where(lot => productSkuIds.Contains(lot.SkuId));
+        }
+        if (includeEmpty != true) batchQuery = batchQuery.Where(batch => batch.Quantity > 0);
+        if (!string.IsNullOrWhiteSpace(colorName))
+        {
+            var transparent = colorName == "__transparent__";
+            var matchingSkuIds = await catalogDbContext.Skus.AsNoTracking()
+                .Where(sku => transparent ? sku.ColorName == null || sku.ColorName == "" : sku.ColorName == colorName)
+                .Select(sku => sku.Id).ToListAsync(cancellationToken);
+            batchQuery = batchQuery.Where(batch => matchingSkuIds.Contains(batch.SkuId));
+            pieceQuery = pieceQuery.Where(lot => matchingSkuIds.Contains(lot.SkuId));
+        }
+
+        var batches = await batchQuery.ToListAsync(cancellationToken);
+        var lots = await pieceQuery.ToListAsync(cancellationToken);
+        var skus = await LoadSkuLookupAsync(catalogDbContext,
+            batches.Select(batch => batch.SkuId).Concat(lots.Select(lot => lot.SkuId)), cancellationToken);
+        var holds = await LoadActiveLoosePieceHoldsAsync(inventoryDbContext, lots.Select(lot => lot.Id).ToArray(), cancellationToken);
+        var packHolds = await LoadActivePiecePackHoldsAsync(inventoryDbContext, batches.Select(batch => batch.Id).ToArray(), cancellationToken);
+        var operationHolds = new Dictionary<Guid, int>();
+        foreach (var id in batches.Select(batch => batch.LocationId).Distinct())
+        {
+            foreach (var (batchId, quantity) in await LoadReservedBatchQuantitiesAsync(operationsDbContext, id, cancellationToken))
+                operationHolds[batchId] = quantity;
+        }
+        var today = DateOnly.FromDateTime(clock.EgyptNow);
+        var entries = new List<BatchExpiryEntryResponse>(batches.Count + lots.Count);
+        foreach (var batch in batches)
+        {
+            if (!skus.TryGetValue(batch.SkuId, out var sku)) continue;
+            entries.Add(new BatchExpiryEntryResponse(batch.Id, batch.LocationId, batch.Location.Name,
+                sku.ProductId, sku.ProductName, batch.SkuId, sku.SkuCode, sku.IsActive,
+                batch.ExpiryDate, batch.LotNumber, batch.Quantity, 0, 0, batch.IsQuarantined,
+                batch.Notes, sku.PiecesPerPack, "Pack",
+                batch.IsQuarantined || batch.ExpiryDate is null || batch.ExpiryDate < today ? 0 :
+                    Math.Max(0, batch.Quantity - packHolds.GetValueOrDefault(batch.Id) - operationHolds.GetValueOrDefault(batch.Id))));
+        }
+        foreach (var lot in lots)
+        {
+            if (!skus.TryGetValue(lot.SkuId, out var sku)) continue;
+            entries.Add(new BatchExpiryEntryResponse(lot.Id, lot.LocationId, lot.Location.Name,
+                sku.ProductId, sku.ProductName, lot.SkuId, sku.SkuCode, sku.IsActive,
+                lot.PieceExpiryDate, lot.LotNumber, 0, lot.LoosePieceQuantity,
+                lot.PieceExpiryDate is null || lot.PieceExpiryDate < today ? 0 :
+                    Math.Max(0, lot.LoosePieceQuantity - holds.GetValueOrDefault(lot.Id)), false,
+                null, sku.PiecesPerPack, "Piece", 0));
+        }
+
+        var groups = entries.GroupBy(entry => new { entry.LocationId, entry.ProductId, entry.ExpiryDate })
+            .Select(group =>
+            {
+                var rows = group.OrderBy(entry => entry.SkuCode).ThenBy(entry => entry.LotNumber)
+                    .ThenBy(entry => entry.Id).ToList();
+                var packs = rows.Sum(entry => entry.PackQuantity);
+                var pieces = rows.Sum(entry => entry.LoosePieceQuantity);
+                var equivalent = rows.All(entry => entry.PackQuantity == 0 || entry.PiecesPerPack is > 0)
+                    ? rows.Sum(entry => (long)entry.PackQuantity * (entry.PiecesPerPack ?? 0) + entry.LoosePieceQuantity)
+                    : (long?)null;
+                var skuRows = rows.GroupBy(entry => entry.SkuId).Select(skuGroup =>
+                    new BatchExpirySkuResponse(skuGroup.Key, skuGroup.First().SkuCode, skuGroup.First().SkuIsActive,
+                        skuGroup.Sum(entry => entry.PackQuantity), skuGroup.Sum(entry => entry.LoosePieceQuantity),
+                        skuGroup.Sum(entry => entry.AvailablePieceQuantity), skuGroup.ToList()))
+                    .OrderBy(sku => SignedPower(skus.GetValueOrDefault(sku.SkuId)?.PowerSign, skus.GetValueOrDefault(sku.SkuId)?.PowerValue).HasValue ? 0 : 1)
+                    .ThenBy(sku => SignedPower(skus.GetValueOrDefault(sku.SkuId)?.PowerSign, skus.GetValueOrDefault(sku.SkuId)?.PowerValue))
+                    .ThenBy(sku => sku.SkuCode, StringComparer.OrdinalIgnoreCase).ToList();
+                return new BatchExpiryGroupResponse(group.Key.LocationId, rows[0].LocationName,
+                    group.Key.ProductId, rows[0].ProductName, group.Key.ExpiryDate, packs, pieces,
+                    equivalent, rows.Where(entry => entry.IsQuarantined).Sum(entry => entry.PackQuantity), skuRows);
+            })
+            .OrderBy(group => group.LocationName, StringComparer.OrdinalIgnoreCase).ThenBy(group => group.ProductName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(group => group.ExpiryDate == null).ThenBy(group => group.ExpiryDate)
+            .ThenBy(group => group.LocationId).ThenBy(group => group.ProductId).ToList();
+        return Results.Ok(new PagedResult<BatchExpiryGroupResponse>(
+            groups.Skip(request.Skip).Take(request.PageSize).ToList(), request.Page, request.PageSize, groups.Count));
+    }
+
     private static async Task<IResult> ListBatchesAsync(
         Guid? locationId,
         Guid? skuId,
@@ -735,6 +925,40 @@ public static class InventoryEndpoints
         var response = rows.Select(batch => ToResponse(batch, skuLookup)).ToList();
 
         return Results.Ok(new PagedResult<InventoryBatchResponse>(response, request.Page, request.PageSize, total));
+    }
+
+    private static async Task<IResult> ListPieceLotsAsync(
+        Guid? locationId,
+        Guid? productId, Guid? skuId, int? page, int? pageSize,
+        InventoryDbContext inventoryDbContext, CatalogDbContext catalogDbContext,
+        ICurrentUser currentUser, CancellationToken cancellationToken)
+    {
+        if (!TryResolveLocationScope(currentUser, locationId, out var scopedLocationId, out var forbidden))
+            return forbidden;
+        var request = new PageRequest(page ?? 1, pageSize ?? 25);
+        var query = inventoryDbContext.OpenedPieceLots.AsNoTracking().Include(lot => lot.Location)
+            .Where(lot => lot.LoosePieceQuantity > 0);
+        if (scopedLocationId.HasValue) query = query.Where(lot => lot.LocationId == scopedLocationId.Value);
+        if (skuId.HasValue) query = query.Where(lot => lot.SkuId == skuId.Value);
+        if (productId is { } selectedProductId)
+        {
+            var productSkuIds = await LoadProductSkuIdsAsync(catalogDbContext, selectedProductId, cancellationToken);
+            query = query.Where(lot => productSkuIds.Contains(lot.SkuId));
+        }
+
+        var total = await query.CountAsync(cancellationToken);
+        var lots = await query.OrderBy(lot => lot.PieceExpiryDate == null).ThenBy(lot => lot.PieceExpiryDate)
+            .ThenBy(lot => lot.Id).Skip(request.Skip).Take(request.PageSize).ToListAsync(cancellationToken);
+        var holds = await LoadActiveLoosePieceHoldsAsync(inventoryDbContext, lots.Select(lot => lot.Id).ToArray(), cancellationToken);
+        var skus = await LoadSkuLookupAsync(catalogDbContext, lots.Select(lot => lot.SkuId), cancellationToken);
+        var items = lots.Select(lot =>
+        {
+            skus.TryGetValue(lot.SkuId, out var sku);
+            return new PieceLotResponse(lot.Id, lot.LocationId, lot.Location.Name, lot.SkuId,
+                sku?.SkuCode, sku?.ProductName, lot.LotNumber, lot.PieceExpiryDate,
+                lot.LoosePieceQuantity, Math.Max(0, lot.LoosePieceQuantity - holds.GetValueOrDefault(lot.Id)), lot.CreatedFrom);
+        }).ToList();
+        return Results.Ok(new PagedResult<PieceLotResponse>(items, request.Page, request.PageSize, total));
     }
 
     private static async Task<IResult> ReleaseQuarantinedBatchAsync(
@@ -788,6 +1012,7 @@ public static class InventoryEndpoints
 
     private static async Task<IResult> ListTransactionsAsync(
         Guid? locationId,
+        Guid? productId,
         Guid? skuId,
         int? page,
         int? pageSize,
@@ -812,6 +1037,12 @@ public static class InventoryEndpoints
             query = query.Where(transaction => transaction.SkuId == skuId.Value);
         }
 
+        if (productId is { } selectedProductId)
+        {
+            var productSkuIds = await LoadProductSkuIdsAsync(catalogDbContext, selectedProductId, cancellationToken);
+            query = query.Where(transaction => productSkuIds.Contains(transaction.SkuId));
+        }
+
         var total = await query.CountAsync(cancellationToken);
         var rows = await query
             .OrderByDescending(transaction => transaction.CreatedAt)
@@ -826,6 +1057,7 @@ public static class InventoryEndpoints
 
     private static async Task<IResult> ListTransferBlockedBatchesAsync(
         Guid? locationId,
+        Guid? productId,
         Guid? skuId,
         bool? paged,
         int? page,
@@ -853,6 +1085,12 @@ public static class InventoryEndpoints
         if (skuId.HasValue)
         {
             query = query.Where(batch => batch.SkuId == skuId.Value);
+        }
+
+        if (productId is { } selectedProductId)
+        {
+            var productSkuIds = await LoadProductSkuIdsAsync(catalogDbContext, selectedProductId, cancellationToken);
+            query = query.Where(batch => productSkuIds.Contains(batch.SkuId));
         }
 
         var total = paged == true ? await query.CountAsync(cancellationToken) : 0;
@@ -956,13 +1194,18 @@ public static class InventoryEndpoints
             });
         }
 
-        if (!await catalogDbContext.Skus.AnyAsync(sku => sku.Id == request.SkuId && sku.IsActive && sku.DeletedAt == null && sku.Product.IsActive && sku.Product.DeletedAt == null, cancellationToken))
+        var sku = await catalogDbContext.Skus.Include(value => value.Product)
+            .FirstOrDefaultAsync(value => value.Id == request.SkuId && value.IsActive && value.DeletedAt == null && value.Product.IsActive && value.Product.DeletedAt == null, cancellationToken);
+        if (sku is null)
         {
             return Results.ValidationProblem(new Dictionary<string, string[]>
             {
                 [nameof(request.SkuId)] = ["SKU must exist and be active."]
             });
         }
+        if (request.EntryMode == "Pieces" && sku is not null &&
+            (sku.Product.SellMode == "SealedPackOnly" || sku.Product.PiecesPerPack is not > 0))
+            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.EntryMode)] = ["This SKU cannot be received as loose pieces."] });
 
         var execution = await receiptCommandService.ExecuteAsync(
             commandKey,
@@ -970,6 +1213,8 @@ public static class InventoryEndpoints
             request.LocationId,
             request.SkuId,
             request.PackQuantity,
+            request.PieceQuantity,
+            request.EntryMode,
             request.LotNumber,
             request.ExpiryDate,
             request.Notes,
@@ -1001,13 +1246,17 @@ public static class InventoryEndpoints
 
     private static IResult CreatedReceiptResponse(InventoryReceiptExecutionResponse stored)
     {
-        var response = new InventoryReceiptResponse(stored.BatchId, stored.LocationId, stored.SkuId, stored.BatchPackQuantity);
+        var response = new InventoryReceiptResponse(stored.BatchId, stored.LocationId, stored.SkuId,
+            stored.BatchPackQuantity, stored.EntryMode, stored.ReceivedPieceQuantity);
         return Results.Created($"/api/v1/inventory/batches/{response.BatchId}", response);
     }
 
     private static string ComputeReceiptRequestHash(InventoryReceiptRequest request)
     {
-        var canonical = JsonSerializer.Serialize(request, JsonOptions);
+        // Preserve hashes for pack-only commands created before piece receipts existed.
+        var canonical = request.EntryMode is null && request.PieceQuantity is null
+            ? JsonSerializer.Serialize(new { request.LocationId, request.SkuId, request.PackQuantity, request.LotNumber, request.ExpiryDate, request.Notes }, JsonOptions)
+            : JsonSerializer.Serialize(request, JsonOptions);
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }
 
@@ -1022,7 +1271,14 @@ public static class InventoryEndpoints
         {
             errors[nameof(request.SkuId)] = ["SKU is required."];
         }
-        if (request.PackQuantity <= 0)
+        if (request.EntryMode is not null and not ("Packs" or "Pieces"))
+            errors[nameof(request.EntryMode)] = ["Entry mode must be Packs or Pieces."];
+        if (request.EntryMode == "Pieces")
+        {
+            if (request.PackQuantity != 0 || request.PieceQuantity is not > 0)
+                errors[nameof(request.PieceQuantity)] = ["Enter a positive piece quantity and no pack quantity."];
+        }
+        else if (request.PackQuantity <= 0 || request.PieceQuantity is > 0)
         {
             errors[nameof(request.PackQuantity)] = ["Pack quantity must be greater than zero."];
         }
@@ -1071,13 +1327,17 @@ public static class InventoryEndpoints
             return [];
         }
 
-        return await dbContext.Skus
+        var rows = await dbContext.Skus
             .Include(sku => sku.Product)
             .ThenInclude(product => product.Category)
             .Where(sku => ids.Contains(sku.Id))
-            .Select(sku => new SkuLookup(sku.Id, sku.ProductId, sku.SkuCode, sku.Product.Name, sku.Product.CategoryId, sku.Product.Category.Name, sku.Product.PiecesPerPack, sku.Product.SellMode, sku.Product.OpenedExpiryDuration, sku.Product.SealedExpiryDuration, sku.Product.OpenedExpiryRate, sku.IsActive && sku.DeletedAt == null && sku.Product.IsActive && sku.Product.DeletedAt == null))
-            .ToDictionaryAsync(sku => sku.Id, cancellationToken);
+            .Select(sku => new SkuLookup(sku.Id, sku.ProductId, sku.SkuCode, sku.Product.Name, sku.Product.CategoryId, sku.Product.Category.Name, sku.Product.PiecesPerPack, sku.Product.SellMode, sku.Product.OpenedExpiryDuration, sku.Product.SealedExpiryDuration, sku.Product.OpenedExpiryRate, sku.IsActive && sku.DeletedAt == null && sku.Product.IsActive && sku.Product.DeletedAt == null, sku.ColorName, sku.PowerSign, sku.PowerValue))
+            .ToListAsync(cancellationToken);
+        return rows.ToDictionary(sku => sku.Id);
     }
+
+    private static decimal? SignedPower(string? sign, decimal? value) =>
+        value is null || (value != 0 && sign is not ("-" or "+")) ? null : value == 0 ? 0 : sign == "-" ? -value : value;
 
     private static async Task<IReadOnlyList<StockBalanceResponse>> BuildZeroStockRowsAsync(
         InventoryDbContext inventoryDbContext,
@@ -1109,7 +1369,7 @@ public static class InventoryEndpoints
 
         var skus = await skuQuery
             .OrderBy(sku => sku.SkuCode)
-            .Select(sku => new SkuLookup(sku.Id, sku.ProductId, sku.SkuCode, sku.Product.Name, sku.Product.CategoryId, sku.Product.Category.Name, sku.Product.PiecesPerPack, sku.Product.SellMode, sku.Product.OpenedExpiryDuration, sku.Product.SealedExpiryDuration, sku.Product.OpenedExpiryRate, true))
+            .Select(sku => new SkuLookup(sku.Id, sku.ProductId, sku.SkuCode, sku.Product.Name, sku.Product.CategoryId, sku.Product.Category.Name, sku.Product.PiecesPerPack, sku.Product.SellMode, sku.Product.OpenedExpiryDuration, sku.Product.SealedExpiryDuration, sku.Product.OpenedExpiryRate, true, sku.ColorName, sku.PowerSign, sku.PowerValue))
             .ToListAsync(cancellationToken);
         var rows = new List<StockBalanceResponse>();
         foreach (var location in locations)
@@ -1128,7 +1388,7 @@ public static class InventoryEndpoints
         return rows;
     }
 
-    private static StockBalanceResponse ToZeroStockResponse(Location location, SkuLookup sku) =>
+    private static StockBalanceResponse ToZeroStockResponse(Location location, SkuLookup sku, int loosePieces = 0, int heldPieces = 0) =>
         new(
             location.Id,
             location.Name,
@@ -1140,7 +1400,7 @@ public static class InventoryEndpoints
             sku.PiecesPerPack,
             sku.SellMode,
             0,
-            ToPieces(0, sku, location.LocationType),
+            ToPieces(0, sku, location.LocationType) is { } derivedPieces ? derivedPieces + loosePieces : null,
             0,
             ToPieces(0, sku, location.LocationType),
             0,
@@ -1148,9 +1408,15 @@ public static class InventoryEndpoints
             null,
             null,
             0,
-            null);
+            null,
+            ToTotalPieces(0, sku, loosePieces),
+            FormatQuantity(0, loosePieces, sku.PiecesPerPack),
+            0,
+            loosePieces,
+            loosePieces,
+            heldPieces);
 
-    private static StockBalanceResponse ToResponse(StockBalance balance, IReadOnlyDictionary<Guid, SkuLookup> skuLookup, int loosePieces)
+    private static StockBalanceResponse ToResponse(StockBalance balance, IReadOnlyDictionary<Guid, SkuLookup> skuLookup, int loosePieces, int heldPieces = 0)
     {
         skuLookup.TryGetValue(balance.SkuId, out var sku);
         var availablePieces = ToPieces(balance.AvailableQty, sku, balance.Location.LocationType);
@@ -1178,7 +1444,9 @@ public static class InventoryEndpoints
             totalPieces,
             FormatQuantity(balance.AvailableQty, loosePieces, sku?.PiecesPerPack),
             balance.AvailableQty,
-            loosePieces);
+            loosePieces,
+            loosePieces,
+            heldPieces);
     }
 
     private static InventoryBatchResponse ToResponse(InventoryBatch batch, IReadOnlyDictionary<Guid, SkuLookup> skuLookup)
@@ -1242,6 +1510,15 @@ public static class InventoryEndpoints
         IEnumerable<(Guid LocationId, Guid SkuId)> keys,
         CancellationToken cancellationToken)
     {
+        var counts = await LoadLoosePieceCountsAsync(dbContext, keys, cancellationToken);
+        return counts.ToDictionary(pair => pair.Key, pair => pair.Value.Available);
+    }
+
+    private static async Task<Dictionary<(Guid LocationId, Guid SkuId), (int Available, int Held)>> LoadLoosePieceCountsAsync(
+        InventoryDbContext dbContext,
+        IEnumerable<(Guid LocationId, Guid SkuId)> keys,
+        CancellationToken cancellationToken)
+    {
         var keyList = keys.Distinct().ToList();
         if (keyList.Count == 0)
         {
@@ -1259,27 +1536,33 @@ public static class InventoryEndpoints
 
         return lots
             .GroupBy(lot => (lot.LocationId, lot.SkuId))
-            .ToDictionary(group => group.Key, group => group.Sum(lot => Math.Max(0, lot.LoosePieceQuantity - held.GetValueOrDefault(lot.Id))));
+            .ToDictionary(group => group.Key, group => (
+                Available: group.Sum(lot => Math.Max(0, lot.LoosePieceQuantity - held.GetValueOrDefault(lot.Id))),
+                Held: group.Sum(lot => Math.Min(lot.LoosePieceQuantity, held.GetValueOrDefault(lot.Id)))));
     }
 
     private static async Task<Dictionary<Guid, int>> LoadActiveLoosePieceHoldsAsync(InventoryDbContext db,
         Guid[] lotIds, CancellationToken ct)
     {
         if (lotIds.Length == 0) return [];
-        return await db.StockPieceReservationAllocations.AsNoTracking()
+        var allocations = await db.StockPieceReservationAllocations.AsNoTracking()
             .Where(x => x.Reservation.Status == "Active" && x.SourceOpenedPieceLotId.HasValue && lotIds.Contains(x.SourceOpenedPieceLotId.Value))
-            .GroupBy(x => x.SourceOpenedPieceLotId!.Value)
-            .ToDictionaryAsync(x => x.Key, x => x.Sum(y => y.PieceQuantity), ct);
+            .Select(x => new { x.SourceOpenedPieceLotId, x.PieceQuantity })
+            .ToListAsync(ct);
+        return allocations.GroupBy(x => x.SourceOpenedPieceLotId!.Value)
+            .ToDictionary(x => x.Key, x => x.Sum(y => y.PieceQuantity));
     }
 
     private static async Task<Dictionary<Guid, int>> LoadActivePiecePackHoldsAsync(InventoryDbContext db,
         Guid[] batchIds, CancellationToken ct)
     {
         if (batchIds.Length == 0) return [];
-        return await db.StockPieceReservationAllocations.AsNoTracking()
+        var allocations = await db.StockPieceReservationAllocations.AsNoTracking()
             .Where(x => x.Reservation.Status == "Active" && x.PhysicalPacksHeld > 0 && batchIds.Contains(x.SourceBatchId))
-            .GroupBy(x => x.SourceBatchId)
-            .ToDictionaryAsync(x => x.Key, x => x.Sum(y => y.PhysicalPacksHeld), ct);
+            .Select(x => new { x.SourceBatchId, x.PhysicalPacksHeld })
+            .ToListAsync(ct);
+        return allocations.GroupBy(x => x.SourceBatchId)
+            .ToDictionary(x => x.Key, x => x.Sum(y => y.PhysicalPacksHeld));
     }
 
     private static async Task<Dictionary<Guid, int>> LoadReservedBatchQuantitiesAsync(
@@ -1388,7 +1671,9 @@ public sealed record StockBalanceResponse(
     int? TotalPieces = null,
     string? DisplayQuantity = null,
     int? DisplayPacks = null,
-    int? DisplayPieces = null);
+    int? DisplayPieces = null,
+    int AvailableLoosePieces = 0,
+    int HeldLoosePieces = 0);
 
 public sealed record InventoryProductCategoryTotalResponse(
     Guid CategoryId,
@@ -1435,6 +1720,22 @@ public sealed record InventoryBatchResponse(
     string? DisplayQuantity = null,
     int? DisplayPacks = null,
     int? DisplayPieces = null);
+
+public sealed record BatchExpiryEntryResponse(
+    Guid Id, Guid LocationId, string LocationName, Guid ProductId, string ProductName,
+    Guid SkuId, string SkuCode, bool SkuIsActive, DateOnly? ExpiryDate, string? LotNumber,
+    int PackQuantity, int LoosePieceQuantity, int AvailablePieceQuantity, bool IsQuarantined,
+    string? Notes, int? PiecesPerPack, string StockUnit, int AvailablePackQuantity);
+
+public sealed record BatchExpirySkuResponse(
+    Guid SkuId, string SkuCode, bool SkuIsActive, int PackQuantity,
+    int LoosePieceQuantity, int AvailablePieceQuantity, IReadOnlyList<BatchExpiryEntryResponse> Entries);
+
+public sealed record BatchExpiryGroupResponse(
+    Guid LocationId, string LocationName, Guid ProductId, string ProductName,
+    DateOnly? ExpiryDate, int PackQuantity, int LoosePieceQuantity,
+    long? TotalPieces, int QuarantinedPacks,
+    IReadOnlyList<BatchExpirySkuResponse> Skus);
 
 public sealed record QuarantineActionRequest(int Quantity, string Reason);
 
@@ -1483,11 +1784,15 @@ public sealed record TransferBlockedBatchResponse(
 
 public sealed record TargetQuantityRequest(int? TargetPacks);
 
-public sealed record InventoryReceiptRequest(Guid LocationId, Guid SkuId, int PackQuantity, string? LotNumber, DateOnly? ExpiryDate, string? Notes);
+public sealed record InventoryReceiptRequest(Guid LocationId, Guid SkuId, int PackQuantity, string? LotNumber, DateOnly? ExpiryDate, string? Notes, string? EntryMode = null, int? PieceQuantity = null);
 
-public sealed record InventoryReceiptResponse(Guid BatchId, Guid LocationId, Guid SkuId, int BatchPackQuantity);
+public sealed record InventoryReceiptResponse(Guid BatchId, Guid LocationId, Guid SkuId, int BatchPackQuantity, string? EntryMode = null, int? ReceivedPieceQuantity = null);
 
-internal sealed record SkuLookup(Guid Id, Guid ProductId, string SkuCode, string ProductName, Guid CategoryId, string CategoryName, int? PiecesPerPack, string? SellMode, string? OpenedExpiryDuration, string? SealedExpiryDuration, string? OpenedExpiryRate, bool IsActive);
+public sealed record PieceLotResponse(Guid Id, Guid LocationId, string LocationName, Guid SkuId,
+    string? SkuCode, string? ProductName, string? LotNumber, DateOnly? ExpiryDate,
+    int LoosePieceQuantity, int AvailablePieceQuantity, Guid? SourceOperationId);
+
+internal sealed record SkuLookup(Guid Id, Guid ProductId, string SkuCode, string ProductName, Guid CategoryId, string CategoryName, int? PiecesPerPack, string? SellMode, string? OpenedExpiryDuration, string? SealedExpiryDuration, string? OpenedExpiryRate, bool IsActive, string? ColorName = null, string? PowerSign = null, decimal? PowerValue = null);
 internal sealed record StockColorOptionsResponse(IReadOnlyList<string> Colors, bool HasTransparent);
 
 internal sealed record InventoryOperationSnapshot(

@@ -20,6 +20,7 @@ public static partial class ReportsEndpoints
         PaymentsDbContext paymentsDb,
         FinanceDbContext finance,
         CatalogDbContext catalog,
+        MerchantAccountService merchantAccountService,
         IClock clock,
         CancellationToken ct)
     {
@@ -58,15 +59,10 @@ public static partial class ReportsEndpoints
             - cLevelLedger.Where(value => value.Direction == "Debit" && value.SourceType == "CLevelWithdrawalRepaymentReversal").Sum(value => value.Amount);
         var cLevelWithdrawalOutstanding = cLevelWithdrawn - cLevelRepaid;
 
-        var merchantObligations = await paymentsDb.MerchantOperationObligations.AsNoTracking()
-            .Where(value => value.Status != "Settled" && value.Status != "Reversed")
-            .Select(value => new { value.Id, value.OriginalAmount })
-            .ToListAsync(ct);
-        var obligationIds = merchantObligations.Select(value => value.Id).ToArray();
-        var effectiveAllocations = await paymentsDb.EffectiveAllocations().Where(value => obligationIds.Contains(value.ObligationId))
-            .GroupBy(value => value.ObligationId).Select(group => new { Id = group.Key, Amount = group.Sum(value => value.Amount) }).ToListAsync(ct);
-        var allocated = effectiveAllocations.ToDictionary(value => value.Id, value => value.Amount);
-        var merchantReceivables = merchantObligations.Sum(value => Math.Max(0m, value.OriginalAmount - allocated.GetValueOrDefault(value.Id)));
+        var merchantIds = await paymentsDb.MerchantReceivableAccounts.AsNoTracking()
+            .Select(value => value.MerchantId).ToArrayAsync(ct);
+        var merchantProjections = await merchantAccountService.GetSettlementProjectionsAsync(merchantIds, ct);
+        var merchantReceivables = merchantProjections.Values.Sum(value => value.AmountDue);
 
         var operationRows = await operations.OperationLogs.AsNoTracking().Include(value => value.OperationLines)
             .Where(value => !value.IsDeleted && value.ConfirmedAt >= startTime && value.ConfirmedAt < endTime &&
@@ -133,12 +129,26 @@ public static partial class ReportsEndpoints
             .Skip((normalizedPage - 1) * normalizedPageSize).Take(normalizedPageSize)
             .Select(value => new { value.Id, value.OperationNumber, value.OperationType, value.Status, value.ConfirmedAt, total = value.OperationLines.Sum(line => line.LineTotal) })
             .ToArray();
-        var paymentRows = await paymentsDb.MainPaymentLogs.AsNoTracking()
-            .Where(value => !value.IsDeleted && value.InitializedAt >= startTime && value.InitializedAt < endTime)
+        var otherPaymentRows = await paymentsDb.MainPaymentLogs.AsNoTracking()
+            .Where(value => !value.IsDeleted && value.MerchantId == null && value.InitializedAt >= startTime && value.InitializedAt < endTime)
+            .Select(value => new { value.Id, OperationId = (Guid?)value.OperationId, TotalAmount = value.TotalAmount, AmountPaid = value.AmountPaid, value.Status, InitializedAt = value.InitializedAt })
+            .ToListAsync(ct);
+        var merchantCollectionRows = await paymentsDb.MerchantAccountCollectionDrafts.AsNoTracking()
+            .Where(value => (value.ConfirmedAt ?? value.DraftedAt) >= startTime && (value.ConfirmedAt ?? value.DraftedAt) < endTime)
+            .Select(value => new
+            {
+                value.Id,
+                OperationId = value.SourceOperationId,
+                TotalAmount = value.Amount,
+                AmountPaid = value.Status == "Confirmed" ? value.Amount : 0m,
+                value.Status,
+                InitializedAt = value.ConfirmedAt ?? value.DraftedAt
+            })
+            .ToListAsync(ct);
+        var paymentRows = otherPaymentRows.Concat(merchantCollectionRows)
             .OrderByDescending(value => value.InitializedAt).ThenByDescending(value => value.Id)
             .Skip((normalizedPage - 1) * normalizedPageSize).Take(normalizedPageSize)
-            .Select(value => new { value.Id, value.OperationId, value.TotalAmount, value.AmountPaid, value.Status, value.InitializedAt })
-            .ToArrayAsync(ct);
+            .ToArray();
         return Results.Ok(new
         {
             start,

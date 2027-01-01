@@ -70,6 +70,8 @@ public sealed class InventoryReceiptCommandPostgresTests : IAsyncLifetime
             locationId,
             skuId,
             3,
+            null,
+            "Packs",
             "deactivation-race",
             null,
             null,

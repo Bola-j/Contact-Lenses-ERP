@@ -25,13 +25,15 @@ test("Stocktake dropdowns and search resolve the saved draft SKU", async ({ page
       savedLines = route.request().postDataJSON().lines;
       return json({});
     }
-    if (url.pathname === `/api/v1/stocktakes/${sessionId}`) return json({ id: sessionId, locationId, status: "Draft", notes: "", lines: savedLines });
+    if (url.pathname === `/api/v1/stocktakes/${sessionId}`) return json({ id: sessionId, locationId, status: "Draft", notes: "", createdAt: "2026-12-07T08:00:00Z", sessionDate: "2026-12-07T08:00:00Z", lines: savedLines });
     if (url.pathname.startsWith("/api/")) return json({ items: [], totalCount: 0 });
     return route.continue();
   });
 
   await page.goto("/en/#/stocktakes", { waitUntil: "domcontentloaded" });
   await page.locator("[data-stocktake-detail]").click();
+  await expect(page.locator("#stocktake-detail h2")).toContainText("Stocktake session");
+  await expect(page.locator("#stocktake-detail h2")).not.toContainText("STK-");
   let line = page.locator(".stocktake-line-row").first();
   await line.locator(".stocktake-line-product").selectOption(productId);
   await line.locator(".stocktake-line-power").selectOption("+1.00");
@@ -46,6 +48,7 @@ test("Stocktake dropdowns and search resolve the saved draft SKU", async ({ page
   await expect(line.locator(".stocktake-line-size")).toHaveValue("Vial");
   await line.locator(".stocktake-line-pack-count").fill("4");
   await line.locator(".stocktake-line-piece-count").fill("2");
+  await line.locator(".stocktake-line-expiry").fill("31/12/2026");
   await page.locator("#stocktake-lines-form button[type='submit']").click();
   await expect.poll(() => savedLines[0]?.skuId).toBe(firstSkuId);
   await expect(page.locator("#stocktake-detail .table-wrap").first()).toContainText("VP-BL-100-VIAL");
@@ -55,6 +58,12 @@ test("Stocktake dropdowns and search resolve the saved draft SKU", async ({ page
   await expect(line.locator(".stocktake-line-product")).toHaveValue(productId);
   await expect(line.locator(".stocktake-line-size")).toHaveValue("Vial");
   await expect(line.locator(".stocktake-line-sku")).toHaveValue(firstSkuId);
+  await expect(page.locator("#stocktake-rows")).toContainText("Stocktake session");
+  await expect(page.locator("#stocktake-rows")).toContainText("Main warehouse");
+  await expect(page.locator("#stocktake-rows")).not.toContainText("STK-");
   await expect(line).toHaveCSS("border-radius", "10px");
-  await page.screenshot({ path: "artifacts/design-proposals/stocktake-implemented.png", fullPage: true });
+  await page.goto("/ar/#/stocktakes", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("#stocktake-rows")).toContainText("جلسة جرد");
+  await expect(page.locator("#stocktake-rows")).not.toContainText("STK-");
+  await page.screenshot({ path: "artifacts/design-proposals/stocktake-session-friendly-label.png", fullPage: true });
 });

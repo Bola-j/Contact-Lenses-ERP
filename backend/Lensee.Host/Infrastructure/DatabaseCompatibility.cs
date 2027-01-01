@@ -338,39 +338,7 @@ public static class DatabaseCompatibility
                 do $$
                 begin
                     if to_regclass('operations.operation_logs') is not null
-                       and to_regclass('payments.main_payment_logs') is not null
-                       and to_regclass('payments.cash_records') is not null then
-                        insert into payments.main_payment_logs (
-                            id, operation_id, merchant_id, scope, total_amount, amount_paid,
-                            payment_method, status, initialized_by, initialized_at,
-                            last_modified_by, last_modified_at, notes, is_deleted)
-                        select
-                            uuid_generate_v4(),
-                            operation.id,
-                            operation.client_id,
-                            'MerchantAccount',
-                            sum(record.amount),
-                            sum(record.amount),
-                            'CashHandToHand',
-                            'Completed',
-                            operation.created_by,
-                            min(record.payment_date),
-                            operation.created_by,
-                            max(record.payment_date),
-                            'Backfilled from completed cash sale.',
-                            false
-                        from payments.cash_records record
-                        join operations.operation_logs operation on operation.id = record.operation_id
-                        where record.payment_type = 'CashReceived'
-                          and record.status = 'Completed'
-                          and operation.operation_type in ('WholesaleSale', 'RetailSale')
-                          and operation.status = 'Completed'
-                          and operation.client_id is not null
-                          and not exists (
-                              select 1 from payments.main_payment_logs existing
-                              where existing.operation_id = operation.id and existing.is_deleted = false)
-                        group by operation.id, operation.client_id, operation.created_by;
-
+                       and to_regclass('payments.main_payment_logs') is not null then
                         insert into payments.main_payment_logs (
                             id, operation_id, merchant_id, scope, total_amount, amount_paid,
                             payment_method, status, initialized_by, initialized_at,
@@ -379,8 +347,8 @@ public static class DatabaseCompatibility
                         select
                             uuid_generate_v4(),
                             operation.id,
-                            operation.client_id,
-                            case when operation.client_id is null then 'OtherPayments' else 'MerchantAccount' end,
+                            null,
+                            'OtherPayments',
                             coalesce((
                                 select sum(line.line_total)
                                 from operations.operation_lines line
@@ -401,6 +369,7 @@ public static class DatabaseCompatibility
                         from operations.operation_logs operation
                         where operation.operation_type = 'RetailSale'
                           and operation.status = 'Completed'
+                          and operation.client_id is null
                           and operation.payment_method in ('CashHandToHand', 'CashTransaction')
                           and not exists (
                               select 1 from payments.main_payment_logs existing

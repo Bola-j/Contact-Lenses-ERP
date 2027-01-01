@@ -307,6 +307,7 @@ builder.Services.AddScoped<OutboxOperationsService>();
 builder.Services.AddScoped<OperationalAlertScheduler>();
 builder.Services.AddScoped<IAuthorizationHandler, OnlineIntakeAuthorizationHandler>();
 builder.Services.AddSingleton<NavigationReferenceService>();
+builder.Services.AddScoped<BusinessReferenceResolver>();
 if (!builder.Environment.IsEnvironment("Testing"))
 {
     builder.Services.AddHostedService<OutboxWorker>();
@@ -466,10 +467,14 @@ builder.Services.AddAuthorization(options =>
             .RequireClaim("permission", LenseePermissions.OperationsCorrectionsApprove));
 
     options.AddPolicy("merchant-recalls.read", policy =>
-        policy.RequireRole(LenseeRoles.Admin, LenseeRoles.ERPAdmin, LenseeRoles.CLevel)
+        policy.RequireRole(LenseeRoles.Admin, LenseeRoles.ERPAdmin, LenseeRoles.CLevel, LenseeRoles.WarehouseClerk)
             .RequireClaim("permission", LenseePermissions.OperationsRead));
 
     options.AddPolicy("merchant-recalls.manage", policy =>
+        policy.RequireRole(LenseeRoles.Admin, LenseeRoles.ERPAdmin, LenseeRoles.WarehouseClerk)
+            .RequireClaim("permission", LenseePermissions.OperationsWrite));
+
+    options.AddPolicy("merchant-recalls.approve", policy =>
         policy.RequireRole(LenseeRoles.Admin, LenseeRoles.ERPAdmin)
             .RequireClaim("permission", LenseePermissions.OperationsWrite));
 
@@ -501,8 +506,11 @@ builder.Services.AddAuthorization(options =>
             .RequireClaim("permission", LenseePermissions.PaymentsAdjustmentsApprove));
 
     options.AddPolicy("payments.adjustments.payout", policy =>
-        policy.RequireRole(LenseeRoles.Admin, LenseeRoles.ERPAdmin, LenseeRoles.CLevel)
-            .RequireClaim("permission", LenseePermissions.PaymentsAdjustmentsPayout));
+        policy.RequireAssertion(context =>
+            (context.User.IsInRole(LenseeRoles.Admin) || context.User.IsInRole(LenseeRoles.ERPAdmin) || context.User.IsInRole(LenseeRoles.CLevel)) &&
+                context.User.HasClaim("permission", LenseePermissions.PaymentsAdjustmentsPayout) ||
+            context.User.IsInRole(LenseeRoles.Accountant) &&
+                context.User.HasClaim("permission", LenseePermissions.PaymentsAdjustmentsApprove)));
 
     options.AddPolicy("finance.read", policy =>
         policy.RequireRole(LenseeRoles.Admin, LenseeRoles.CLevel, LenseeRoles.Accountant).RequireClaim("permission", LenseePermissions.FinanceRead));
@@ -795,6 +803,14 @@ static async Task InitializeDatabaseAsync(WebApplication app)
         await services.GetRequiredService<SharedDbContext>().Database.MigrateAsync();
 
         await DatabaseCompatibility.EnsureSchemaAsync(services);
+        var closedSettledLogs = await FailedDeliveryReturnFinanceRepairService.RepairUnclosedSettledLogsAsync(
+            services.GetRequiredService<PaymentsDbContext>(),
+            services.GetRequiredService<IClock>(),
+            CancellationToken.None);
+        if (closedSettledLogs > 0)
+        {
+            logger.LogInformation("Closed {Count} payment log(s) left open by fully settled return entitlements.", closedSettledLogs);
+        }
         await ValidateShopifyStartupConfigurationAsync(services);
     }
     catch (Exception exception)
@@ -856,6 +872,14 @@ static async Task RunDatabaseMigrationsWithAdvisoryLockAsync(WebApplication app)
         if (repairedFailedDeliveryClaims > 0)
         {
             logger.LogInformation("Cancelled {Count} historic failed-delivery return entitlement(s) with no confirmed collection.", repairedFailedDeliveryClaims);
+        }
+        var closedSettledLogs = await FailedDeliveryReturnFinanceRepairService.RepairUnclosedSettledLogsAsync(
+            services.GetRequiredService<PaymentsDbContext>(),
+            services.GetRequiredService<IClock>(),
+            CancellationToken.None);
+        if (closedSettledLogs > 0)
+        {
+            logger.LogInformation("Closed {Count} payment log(s) left open by fully settled return entitlements.", closedSettledLogs);
         }
         await ValidateShopifyStartupConfigurationAsync(services);
     }
@@ -941,15 +965,9 @@ static async Task ValidateRequiredSchemaAsync(IServiceProvider services)
     command.CommandText = """
         select required.table_schema || '.' || required.table_name || '.' || required.column_name
         from (values
-            ('operations','operation_logs','financial_closure_status'),
-            ('operations','operation_logs','financial_closure_proposal_id'),
-            ('operations','operation_logs','financially_closed_by'),
-            ('operations','operation_logs','financially_closed_at'),
             ('payments','cash_records','merchant_id'),
             ('payments','cash_records','finance_account_id'),
-            ('payments','installment_sub_logs','finance_account_id'),
-            ('payments','merchant_financial_closure_proposals','id'),
-            ('payments','merchant_financial_closure_items','id')
+            ('payments','installment_sub_logs','finance_account_id')
         ) required(table_schema, table_name, column_name)
         where not exists (
             select 1 from information_schema.columns c

@@ -4,6 +4,7 @@ namespace Lensee.Modules.Finance.Data;
 public sealed class FinanceExpense
 {
     public Guid Id { get; set; }
+    public string Reference { get; set; } = null!;
     public Guid FinanceAccountId { get; set; }
     public decimal Amount { get; set; }
     public string Category { get; set; } = null!;

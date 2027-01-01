@@ -30,7 +30,14 @@ public sealed class AuditMutationMiddleware
         var routeId = context.Request.RouteValues.Values
             .Select(value => value?.ToString())
             .FirstOrDefault(value => Guid.TryParse(value, out _));
-        var entityId = Guid.TryParse(routeId, out var parsedId)
+        if (!Guid.TryParse(routeId, out var parsedId))
+        {
+            var location = context.Response.Headers.Location.ToString();
+            var lastSegment = location.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+            Guid.TryParse(lastSegment, out parsedId);
+        }
+
+        var entityId = parsedId != Guid.Empty
             ? parsedId
             : CreateEventId(context.TraceIdentifier, context.Request.Method, context.Request.Path);
         var entityType = EntityTypeFromPath(context.Request.Path);
@@ -71,17 +78,26 @@ public sealed class AuditMutationMiddleware
         if (value.Contains("/crm/representatives", StringComparison.OrdinalIgnoreCase)) return "Representative";
         if (value.Contains("/inventory/receipts", StringComparison.OrdinalIgnoreCase)) return "InventoryReceipt";
         if (value.Contains("/inventory", StringComparison.OrdinalIgnoreCase)) return "Inventory";
+        if (value.Contains("/merchant-expiry-recalls", StringComparison.OrdinalIgnoreCase)) return "MerchantExpiryRecall";
         if (value.Contains("/operations", StringComparison.OrdinalIgnoreCase)) return "Operation";
         if (value.Contains("/payments", StringComparison.OrdinalIgnoreCase)) return "Payment";
+        if (value.Contains("/finance/accounts", StringComparison.OrdinalIgnoreCase)) return "FinanceAccount";
+        if (value.Contains("/finance/expenses", StringComparison.OrdinalIgnoreCase)) return "FinanceExpense";
+        if (value.Contains("/finance/withdrawals", StringComparison.OrdinalIgnoreCase)) return "CLevelWithdrawal";
+        if (value.Contains("/finance/transfers", StringComparison.OrdinalIgnoreCase)) return "FinanceTransfer";
+        if (value.Contains("/finance/opening-balances", StringComparison.OrdinalIgnoreCase)) return "FinanceOpeningBalance";
+        if (value.Contains("/finance", StringComparison.OrdinalIgnoreCase)) return "FinanceLedgerEntry";
+        if (value.Contains("/catalog/skus", StringComparison.OrdinalIgnoreCase)) return "Sku";
+        if (value.Contains("/catalog/products", StringComparison.OrdinalIgnoreCase)) return "Product";
+        if (value.Contains("/catalog/brands", StringComparison.OrdinalIgnoreCase)) return "Brand";
+        if (value.Contains("/catalog/categories", StringComparison.OrdinalIgnoreCase)) return "Category";
+        if (value.Contains("/users", StringComparison.OrdinalIgnoreCase)) return "User";
         if (value.Contains("/stocktakes", StringComparison.OrdinalIgnoreCase)) return "Stocktake";
         if (value.Contains("/supply", StringComparison.OrdinalIgnoreCase)) return "SupplyShipment";
-        if (value.Contains("/notifications", StringComparison.OrdinalIgnoreCase)) return "Notification";
+        if (value.Contains("/notifications", StringComparison.OrdinalIgnoreCase) || value.Contains("/alerts", StringComparison.OrdinalIgnoreCase)) return "Notification";
         if (value.Contains("/reports", StringComparison.OrdinalIgnoreCase)) return "Export";
         if (value.Contains("/integrations/shopify", StringComparison.OrdinalIgnoreCase)) return "ShopifyWebhookEvent";
-        return path.Value?.Split('/', StringSplitOptions.RemoveEmptyEntries).Skip(2).FirstOrDefault() switch
-        {
-            _ => "System"
-        };
+        return "System";
     }
 
     private static string ActionFrom(string method, PathString path)

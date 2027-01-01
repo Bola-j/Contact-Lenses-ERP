@@ -472,13 +472,12 @@ public sealed class PaymentIntegrityPostgresTests : IAsyncLifetime
         createLog.Transaction = transaction;
         createLog.CommandText = """
             insert into payments.main_payment_logs
-                (id, operation_id, merchant_id, total_amount, amount_paid, pending_amount, payment_method, status, initialized_by, initialized_at, last_modified_at, is_deleted)
+                (id, operation_id, merchant_id, scope, total_amount, amount_paid, pending_amount, payment_method, status, initialized_by, initialized_at, last_modified_at, is_deleted)
             values
-                (@id, @operation_id, @merchant_id, 100, 0, 0, null, 'PendingAccountant', @user_id, now(), now(), false);
+                (@id, @operation_id, null, 'OtherPayments', 100, 0, 0, null, 'PendingAccountant', @user_id, now(), now(), false);
             """;
         createLog.Parameters.AddWithValue("id", paymentId);
         createLog.Parameters.AddWithValue("operation_id", Guid.NewGuid());
-        createLog.Parameters.AddWithValue("merchant_id", Guid.NewGuid());
         createLog.Parameters.AddWithValue("user_id", Guid.NewGuid());
         await createLog.ExecuteNonQueryAsync();
 
@@ -506,16 +505,36 @@ public sealed class PaymentIntegrityPostgresTests : IAsyncLifetime
         await using var command = connection.CreateCommand();
         command.CommandText = """
             insert into payments.main_payment_logs
-                (id, operation_id, merchant_id, total_amount, amount_paid, pending_amount, payment_method, status, initialized_by, initialized_at, last_modified_at, is_deleted)
+                (id, operation_id, merchant_id, scope, total_amount, amount_paid, pending_amount, payment_method, status, initialized_by, initialized_at, last_modified_at, is_deleted)
             values
-                (@id, @operation_id, @merchant_id, 100, 60, 60, 'CashHandToHand', 'PendingAccountant', @user_id, now(), now(), false);
+                (@id, @operation_id, null, 'OtherPayments', 100, 60, 60, 'CashHandToHand', 'PendingAccountant', @user_id, now(), now(), false);
+            """;
+        command.Parameters.AddWithValue("id", Guid.NewGuid());
+        command.Parameters.AddWithValue("operation_id", Guid.NewGuid());
+        command.Parameters.AddWithValue("user_id", Guid.NewGuid());
+
+        await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+    }
+
+    [PostgreSqlIntegrationFact]
+    public async Task MerchantMainPaymentLogInsertTrigger_BlocksNewMerchantRows()
+    {
+        await using var connection = new NpgsqlConnection(_postgres.GetConnectionString());
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            insert into payments.main_payment_logs
+                (id, operation_id, merchant_id, scope, total_amount, amount_paid, pending_amount, payment_method, status, initialized_by, initialized_at, last_modified_at, is_deleted)
+            values
+                (@id, @operation_id, @merchant_id, 'MerchantAccount', 100, 0, 0, 'CashHandToHand', 'PendingAccountant', @user_id, now(), now(), false);
             """;
         command.Parameters.AddWithValue("id", Guid.NewGuid());
         command.Parameters.AddWithValue("operation_id", Guid.NewGuid());
         command.Parameters.AddWithValue("merchant_id", Guid.NewGuid());
         command.Parameters.AddWithValue("user_id", Guid.NewGuid());
 
-        await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+        var ex = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+        Assert.Equal("23514", ex.SqlState);
     }
 
     [PostgreSqlIntegrationFact]
@@ -611,7 +630,7 @@ public sealed class PaymentIntegrityPostgresTests : IAsyncLifetime
     }
 
     [PostgreSqlIntegrationFact]
-    public async Task MerchantCollection_SelectedOperationRejectsAmountBeyondRemainingReceivable()
+    public async Task MerchantCollection_SelectedOperationIsTraceOnlyAndUsesSharedAccountCapacity()
     {
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var merchantId = Guid.NewGuid();
@@ -629,12 +648,15 @@ public sealed class PaymentIntegrityPostgresTests : IAsyncLifetime
         var selected = await service.PostSaleAsync(merchantId, selectedOperationId, 100m, actor, now.AddMinutes(1), null, CancellationToken.None);
 
         await service.PostCollectionAsync(merchantId, Guid.NewGuid(), 25m, "CashHandToHand", null, actor, now.AddMinutes(2), null, null, CancellationToken.None);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.PostCollectionAsync(merchantId, Guid.NewGuid(), 150m, "CashHandToHand", null, actor, now.AddMinutes(3), null, null, CancellationToken.None, selectedOperationId));
+        await service.PostCollectionAsync(merchantId, Guid.NewGuid(), 150m, "CashHandToHand", null, actor, now.AddMinutes(3), null, null, CancellationToken.None, selectedOperationId);
         var selectedAllocation = await payments.EffectiveAllocations().Where(value => value.ObligationId == selected.Id).SumAsync(value => value.Amount);
         var oldestAllocation = await payments.EffectiveAllocations().Where(value => value.ObligationId == oldest.Id).SumAsync(value => value.Amount);
 
-        Assert.Equal(0m, selectedAllocation);
-        Assert.Equal(25m, oldestAllocation);
+        Assert.Equal(75m, selectedAllocation);
+        Assert.Equal(100m, oldestAllocation);
+        var snapshot = await service.GetSnapshotAsync(merchantId, CancellationToken.None);
+        Assert.Equal(25m, snapshot!.AmountDue);
+        Assert.Equal(0m, snapshot.CreditAvailable);
     }
 
     [PostgreSqlIntegrationFact]
@@ -759,8 +781,9 @@ public sealed class PaymentIntegrityPostgresTests : IAsyncLifetime
         var replacement = await service.CorrectOpeningBalanceAsync(original, 100m, DateOnly.FromDateTime(now), "Reconcile capacity", actor, now.AddMinutes(1), CancellationToken.None);
         var replacementObligation = await payments.MerchantOperationObligations.SingleAsync(value => value.SourceId == replacement.Id);
         await service.PostCollectionAsync(merchantId, Guid.NewGuid(), 60m, "CashHandToHand", null, actor, now.AddMinutes(2), [new MerchantAllocationInput(replacementObligation.Id, 60m)], null, CancellationToken.None);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.PostCollectionAsync(merchantId, Guid.NewGuid(), 1m, "CashHandToHand", null, actor, now.AddMinutes(3), [new MerchantAllocationInput(replacementObligation.Id, 1m)], null, CancellationToken.None));
+        await service.PostCollectionAsync(merchantId, Guid.NewGuid(), 1m, "CashHandToHand", null, actor, now.AddMinutes(3), [new MerchantAllocationInput(replacementObligation.Id, 1m)], null, CancellationToken.None);
         Assert.Equal(100m, await payments.EffectiveAllocations().Where(value => value.ObligationId == replacementObligation.Id).SumAsync(value => value.Amount));
+        Assert.Equal(1m, (await service.GetSnapshotAsync(merchantId, CancellationToken.None))!.CreditAvailable);
         Assert.Single(await payments.MerchantAllocationReconciliations.ToListAsync());
     }
 

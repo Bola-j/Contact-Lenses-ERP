@@ -17,6 +17,8 @@ using Lensee.SharedKernel.Primitives;
 using Lensee.SharedKernel.Security;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using System.Globalization;
+using System.Text.Json;
 
 namespace Lensee.Host.Endpoints;
 
@@ -44,6 +46,11 @@ public static partial class ReportsEndpoints
         var normalizedRole = LenseeRoles.Normalize(role);
         var normalizedKey = key.ToLowerInvariant();
 
+        if (normalizedKey == "financial-summary")
+        {
+            return normalizedRole is LenseeRoles.Admin or LenseeRoles.CLevel;
+        }
+
         if (normalizedRole == LenseeRoles.WarehouseClerk)
         {
             return normalizedKey is "stock" or "operation-bill" or "payment-receipt" or "cash-receipt" or "stocktake-summary";
@@ -55,6 +62,110 @@ public static partial class ReportsEndpoints
         }
 
         return true;
+    }
+
+    private static bool CanViewAcquisitionCosts(string? role) =>
+        LenseeRoles.Normalize(role) is LenseeRoles.Admin or LenseeRoles.ERPAdmin or LenseeRoles.CLevel or LenseeRoles.Accountant;
+
+    private static decimal? ParseReportSize(string? size)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(size ?? "", @"(\d+(?:[.,]\d+)?)\s*(ml|kg|g|l)?", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!match.Success || !decimal.TryParse(match.Groups[1].Value.Replace(',', '.'), NumberStyles.Number, CultureInfo.InvariantCulture, out var value)) return null;
+        return match.Groups[2].Value.ToLowerInvariant() is "l" or "kg" ? value * 1000 : value;
+    }
+
+    private static ReportItemDetail ToReportItemDetail(OperationLog operation, OperationLine line, string? role, Guid? productIdFallback = null)
+    {
+        var pieceMode = string.Equals(line.EntryMode, "Pieces", StringComparison.OrdinalIgnoreCase);
+        var piecesPerPack = line.PiecesPerPackSnapshot;
+        var physicalPiecesKnown = pieceMode || piecesPerPack is > 0;
+        var physicalPieces = pieceMode
+            ? line.Quantity + line.BonusQuantity
+            : physicalPiecesKnown ? (line.Quantity + line.BonusQuantity) * piecesPerPack!.Value : 0;
+        var boxes = pieceMode && piecesPerPack is > 0 ? line.Quantity / piecesPerPack.Value : pieceMode ? 0 : line.Quantity;
+        var loosePieces = pieceMode && piecesPerPack is > 0 ? line.Quantity % piecesPerPack.Value : pieceMode ? line.Quantity : 0;
+        var saleValue = line.LineTotal;
+        if (operation.OperationType == Return || operation.OperationType == Change && string.Equals(line.Section, ChangeOut, StringComparison.OrdinalIgnoreCase))
+            saleValue = -Math.Abs(saleValue);
+        if (string.Equals(operation.RecordKind, "Reversal", StringComparison.OrdinalIgnoreCase)) saleValue = -saleValue;
+        var variant = string.Join(" · ", new[]
+        {
+            line.ColorNameSnapshot,
+            line.PowerSignSnapshot is not null || line.PowerValueSnapshot.HasValue
+                ? $"{line.PowerSignSnapshot}{line.PowerValueSnapshot?.ToString(CultureInfo.InvariantCulture)}" : null,
+            line.SizeSnapshot
+        }.Where(value => !string.IsNullOrWhiteSpace(value)));
+        var canViewCost = CanViewAcquisitionCosts(role);
+        var lineNumber = operation.OperationLines.ToList().FindIndex(value => value.Id == line.Id) + 1;
+        return new ReportItemDetail(
+            line.ProductIdSnapshot ?? productIdFallback ?? line.SkuId,
+            line.ProductNameSnapshot,
+            line.SkuId,
+            line.SkuCodeSnapshot,
+            string.IsNullOrWhiteSpace(variant) ? null : variant,
+            null,
+            null,
+            line.LotNumber,
+            line.ExpiryDate,
+            boxes,
+            line.BonusQuantity,
+            loosePieces,
+            physicalPieces,
+            null,
+            null,
+            physicalPiecesKnown,
+            null,
+            null,
+            null,
+            null,
+            null,
+            canViewCost && line.UnitCost.HasValue ? line.UnitCost.Value * (line.Quantity + line.BonusQuantity) : null,
+            canViewCost ? line.UnitCost : null,
+            saleValue,
+            pieceMode ? "piece" : "pack",
+            canViewCost && line.UnitCost.HasValue ? $"{operation.OperationNumber} / line {lineNumber}" : null,
+            false,
+            string.IsNullOrWhiteSpace(line.LotNumber) || !line.ExpiryDate.HasValue);
+    }
+
+    private static ReportItemDetail ToSupplyItemDetail(SupplyShipmentLine line, Guid? productId, string? sourceReference,
+        string? colorName, string? powerSign, decimal? powerValue, string? size, bool hasCompleteCostData)
+    {
+        var variant = string.Join(" · ", new[]
+        {
+            colorName,
+            powerSign is not null || powerValue.HasValue ? $"{powerSign}{powerValue?.ToString(CultureInfo.InvariantCulture)}" : null,
+            size
+        }.Where(value => !string.IsNullOrWhiteSpace(value)));
+        return new ReportItemDetail(
+            productId ?? line.SkuId,
+            line.ProductNameSnapshot,
+            line.SkuId,
+            line.SkuCodeSnapshot,
+            string.IsNullOrWhiteSpace(variant) ? null : variant,
+            null,
+            null,
+            line.LotNumber,
+            line.ExpiryDate,
+            line.Quantity,
+            0,
+            0,
+            0,
+            null,
+            null,
+            false,
+            null,
+            null,
+            null,
+            line.UnitPrice.HasValue ? line.LineSubtotal : null,
+            hasCompleteCostData ? line.AllocatedCost : null,
+            line.UnitPrice.HasValue && hasCompleteCostData ? line.LineSubtotal + line.AllocatedCost : null,
+            line.UnitPrice.HasValue && hasCompleteCostData ? line.LandedUnitCost : null,
+            null,
+            line.QuantityUnit.ToLowerInvariant(),
+            sourceReference,
+            false,
+            string.IsNullOrWhiteSpace(line.LotNumber) || !line.ExpiryDate.HasValue);
     }
 
     private static readonly HashSet<string> ExportReportTypes = new(StringComparer.OrdinalIgnoreCase)
@@ -105,6 +216,7 @@ public static partial class ReportsEndpoints
         PagedResult<PaymentReportRow> page => page.Items,
         PagedResult<SupplyLandedCostReportRow> page => page.Items,
         PagedResult<MerchantBalanceReportRow> page => page.Items,
+        PagedResult<MerchantExpiryRecallReportRow> page => page.Items,
         _ => value
     };
 
@@ -120,6 +232,7 @@ public static partial class ReportsEndpoints
         group.MapGet("/financial-summary", GetFinancialSummaryAsync).RequireAuthorization("reports.executive.read");
         group.MapGet("/executive-summary", GetExecutiveSummaryAsync).RequireAuthorization("reports.executive.read");
         group.MapGet("/catalog", GetReportCatalog).RequireAuthorization("reports.read");
+        group.MapGet("/financial-summary/export", ExportReportAsync).RequireAuthorization("reports.executive.read");
         group.MapGet("/{key}/export", ExportReportAsync).RequireAuthorization("reports.read");
         group.MapGet("/stock", GetStockReportAsync).RequireAuthorization("reports.read");
         group.MapGet("/stock.csv", GetStockCsvAsync).RequireAuthorization("reports.read");
@@ -135,6 +248,7 @@ public static partial class ReportsEndpoints
         group.MapGet("/supply/{id:guid}/landed-cost.pdf", GetSupplyLandedCostPdfAsync).RequireAuthorization("reports.financial.read");
         group.MapGet("/merchant-balances", GetMerchantBalancesReportAsync).RequireAuthorization("reports.financial.read");
         group.MapGet("/merchant-balances.csv", GetMerchantBalancesCsvAsync).RequireAuthorization("reports.financial.read");
+        group.MapGet("/merchant-expiry-recalls", GetMerchantExpiryRecallReportAsync).RequireAuthorization("reports.read");
         group.MapGet("/merchants/{merchantId:guid}/statement.pdf", GetMerchantStatementPdfAsync).RequireAuthorization("reports.financial.read");
         group.MapGet("/stocktakes/{id:guid}/summary.pdf", GetStocktakeSummaryPdfAsync).RequireAuthorization("reports.read");
         group.MapGet("/exports", ListExportLogsAsync).RequireAuthorization("reports.read");
@@ -149,6 +263,7 @@ public static partial class ReportsEndpoints
 
     private static IResult GetReportCatalog(IReportCatalog catalog, ICurrentUser currentUser) => Results.Ok(catalog.All
         .Where(descriptor => CanAccessReport(currentUser.Role, descriptor.Key))
+        .Where(descriptor => descriptor.AuthorizationPolicy != "reports.executive.read" || currentUser.Principal.HasClaim("permission", LenseePermissions.ExecutiveSummaryRead))
         .Select(descriptor => new
         {
             descriptor.Key,
@@ -158,13 +273,15 @@ public static partial class ReportsEndpoints
             descriptor.Filters,
             descriptor.AuthorizationPolicy,
             descriptor.LocationScoped,
-            descriptor.IsDocument
+            descriptor.IsDocument,
+            groupingLevels = descriptor.GroupingLevels.Select(level => level.ToQueryValue()).OrderBy(value => value).ToArray()
         }));
 
     private static async Task<IResult> ExportReportAsync(
-        string key,
+        string? key,
         string? format,
         string? language,
+        string? groupingLevel,
         Guid? locationId,
         DateTime? from,
         DateTime? to,
@@ -181,6 +298,7 @@ public static partial class ReportsEndpoints
         CrmDbContext crmDbContext,
         ReportingDbContext reportingDbContext,
         MerchantAccountService merchantAccountService,
+        MerchantBatchHistoryService merchantBatchHistoryService,
         IReportCatalog reportCatalog,
         IDocumentExportService exportService,
         IOptions<ReportingOptions> reportingOptions,
@@ -190,7 +308,9 @@ public static partial class ReportsEndpoints
         HttpRequest httpRequest,
         CancellationToken cancellationToken)
     {
-        if (!reportCatalog.TryGet(key, out var descriptor) || descriptor.IsDocument)
+        if (string.Equals(httpRequest.Path.Value?.TrimEnd('/'), "/api/v1/reports/financial-summary/export", StringComparison.OrdinalIgnoreCase))
+            key = "financial-summary";
+        if (string.IsNullOrWhiteSpace(key) || !reportCatalog.TryGet(key, out var descriptor) || descriptor.IsDocument)
         {
             return Results.NotFound();
         }
@@ -203,6 +323,17 @@ public static partial class ReportsEndpoints
         if (!ReportingServiceCollectionExtensions.TryParseLanguage(language, out var documentLanguage) || !descriptor.Languages.Contains(documentLanguage))
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["language"] = ["Language must be ar, en, or bi."] });
+        }
+        ReportItemGroupingLevel? selectedGrouping = null;
+        if (descriptor.GroupingLevels.Count > 0 && string.IsNullOrWhiteSpace(groupingLevel))
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["groupingLevel"] = ["Choose a product grouping level before exporting this item-level report."] });
+        if (!string.IsNullOrWhiteSpace(groupingLevel))
+        {
+            if (!ReportItemHierarchy.TryParse(groupingLevel, out var parsedGrouping))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["groupingLevel"] = ["Grouping level must be product, productBatch, sku, or skuBatch."] });
+            if (!descriptor.GroupingLevels.Contains(parsedGrouping))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["groupingLevel"] = ["This report does not contain supported item-level detail."] });
+            selectedGrouping = parsedGrouping;
         }
         if (from.HasValue && to.HasValue && from.Value > to.Value)
         {
@@ -226,19 +357,28 @@ public static partial class ReportsEndpoints
             {
                 IResult queryResult = key.ToLowerInvariant() switch
                 {
-                    "financial-summary" => await GetFinancialSummaryAsync(operationsDbContext, paymentsDbContext, financeDbContext, cancellationToken),
+                    "financial-summary" => await GetFinancialSummaryAsync(operationsDbContext, paymentsDbContext, financeDbContext, merchantAccountService, cancellationToken),
                     "stock" => await GetStockReportAsync(locationId, inventoryDbContext, catalogDbContext, currentUser, reportingOptions, cancellationToken, requestedPage, requestedPageSize, forExport: exportAllRows),
-                    "operations" => await GetOperationsReportAsync(from, to, operationType, operationsDbContext, reportingOptions, cancellationToken, requestedPage, requestedPageSize, forExport: exportAllRows),
-                    "payments" => await GetPaymentsReportAsync(operationsDbContext, paymentsDbContext, reportingOptions, cancellationToken, requestedPage, requestedPageSize, forExport: exportAllRows),
-                    "supply" => await GetSupplyLandedCostReportAsync(from, to, status, operationsDbContext, reportingOptions, cancellationToken, requestedPage, requestedPageSize, forExport: exportAllRows),
+                    "operations" => await GetOperationsReportAsync(from, to, operationType, operationsDbContext, catalogDbContext, currentUser, reportingOptions, cancellationToken, requestedPage, requestedPageSize, forExport: exportAllRows),
+                    "payments" => await GetPaymentsReportAsync(operationsDbContext, paymentsDbContext, merchantAccountService, reportingOptions, cancellationToken, requestedPage, requestedPageSize, forExport: exportAllRows),
+                    "supply" => await GetSupplyLandedCostReportAsync(from, to, status, operationsDbContext, catalogDbContext, currentUser, reportingOptions, cancellationToken, requestedPage, requestedPageSize, forExport: exportAllRows),
                     "merchant-balances" => await GetMerchantBalancesReportAsync(crmDbContext, merchantAccountService, reportingOptions, cancellationToken, requestedPage, requestedPageSize, forExport: exportAllRows),
+                    "merchant-expiry-recalls" => await GetMerchantExpiryRecallReportAsync(merchantBatchHistoryService, operationsDbContext, catalogDbContext, crmDbContext, reportingOptions, cancellationToken, requestedPage, requestedPageSize, forExport: exportAllRows),
                     _ => Results.NotFound()
                 };
+
+                if (queryResult is IValueHttpResult sourceResult && exportAllRows && GetReportSourceRowCount(sourceResult.Value) is { } sourceCount && sourceCount > reportingOptions.Value.MaxExportRows)
+                {
+                    return (Result: Results.ValidationProblem(new Dictionary<string, string[]>
+                    {
+                        ["rows"] = [$"This export contains more than {reportingOptions.Value.MaxExportRows} source rows. Narrow the selected filters."]
+                    }), Document: (DocumentModel?)null);
+                }
 
                 return queryResult is IStatusCodeHttpResult { StatusCode: >= 400 }
                     ? (Result: queryResult, Document: (DocumentModel?)null)
                     : queryResult is IValueHttpResult valueResult && valueResult.Value is not null
-                    ? (Result: queryResult, Document: BuildAnalyticalDocument(key, UnwrapReportPage(valueResult.Value), documentLanguage, currentUser.Role, clock.UtcNow))
+                    ? (Result: queryResult, Document: BuildAnalyticalDocument(key, UnwrapReportPage(valueResult.Value), documentLanguage, currentUser.Role, clock.UtcNow, selectedGrouping))
                     : (Result: queryResult, Document: (DocumentModel?)null);
             },
             cancellationToken,
@@ -270,6 +410,36 @@ public static partial class ReportsEndpoints
         return ready?.Content is not null
             ? Results.File(ready.Content, ready.ContentType ?? "application/octet-stream", ready.FileName ?? $"{key}.{FormatValue(exportFormat)}")
             : Results.Problem("The report file is not available.");
+    }
+
+    private static int? GetReportSourceRowCount(object? value) => value switch
+    {
+        PagedResult<StockReportRow> page => page.TotalCount,
+        PagedResult<OperationReportRow> page => page.TotalCount,
+        PagedResult<PaymentReportRow> page => page.TotalCount,
+        PagedResult<SupplyLandedCostReportRow> page => page.TotalCount,
+        PagedResult<MerchantBalanceReportRow> page => page.TotalCount,
+        PagedResult<MerchantExpiryRecallReportRow> page => page.TotalCount,
+        _ => null
+    };
+
+    private static IResult TooManySourceRows(int maximum) => Results.ValidationProblem(new Dictionary<string, string[]>
+    {
+        ["rows"] = [$"This export contains more than {maximum} source rows. Narrow the selected filters."]
+    });
+
+    private static IResult? ValidateItemGrouping(string? value, string key, out ReportItemGroupingLevel level)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            level = default;
+            return RequiredItemGrouping(key);
+        }
+        if (ReportItemHierarchy.TryParse(value, out level)) return null;
+        return Results.ValidationProblem(new Dictionary<string, string[]>
+        {
+            ["groupingLevel"] = ["Grouping level must be product, productBatch, sku, or skuBatch."]
+        });
     }
 
     private static async Task<IResult> GetDocumentExportJobAsync(Guid id, DocumentExportJobService documentJobs, ICurrentUser currentUser, CancellationToken cancellationToken)
@@ -312,6 +482,7 @@ public static partial class ReportsEndpoints
         Guid id,
         string? format,
         string? language,
+        string? groupingLevel,
         OperationsDbContext operationsDbContext,
         PaymentsDbContext paymentsDbContext,
         CrmDbContext crmDbContext,
@@ -344,14 +515,25 @@ public static partial class ReportsEndpoints
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["language"] = ["Language must be ar, en, or bi."] });
         }
+        ReportItemGroupingLevel? selectedGrouping = null;
+        if (descriptor.GroupingLevels.Count > 0 && string.IsNullOrWhiteSpace(groupingLevel))
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["groupingLevel"] = ["Choose a product grouping level before exporting this item-level document."] });
+        if (!string.IsNullOrWhiteSpace(groupingLevel))
+        {
+            if (!ReportItemHierarchy.TryParse(groupingLevel, out var parsedGrouping))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["groupingLevel"] = ["Grouping level must be product, productBatch, sku, or skuBatch."] });
+            if (!descriptor.GroupingLevels.Contains(parsedGrouping))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["groupingLevel"] = ["This document does not contain supported item-level detail."] });
+            selectedGrouping = parsedGrouping;
+        }
 
         return key.ToLowerInvariant() switch
         {
-            "operation-bill" => await GetOperationBillPdfAsync(id, language, format, operationsDbContext, paymentsDbContext, crmDbContext, inventoryDbContext, identityDbContext, reportingDbContext, merchantAccountService, currentUser, clock, exportService, documentJobs, httpRequest, cancellationToken),
+            "operation-bill" => await GetOperationBillPdfAsync(id, language, format, selectedGrouping?.ToQueryValue(), operationsDbContext, paymentsDbContext, crmDbContext, inventoryDbContext, catalogDbContext, identityDbContext, reportingDbContext, merchantAccountService, currentUser, clock, exportService, documentJobs, httpRequest, cancellationToken),
             "payment-receipt" or "cash-receipt" => await GetPaymentReceiptPdfAsync(id, language, format, paymentsDbContext, operationsDbContext, crmDbContext, identityDbContext, reportingDbContext, merchantAccountService, currentUser, clock, exportService, documentJobs, httpRequest, cancellationToken),
-            "supply-landed-cost" => await GetSupplyLandedCostPdfAsync(id, language, format, operationsDbContext, identityDbContext, reportingDbContext, currentUser, clock, exportService, documentJobs, httpRequest, cancellationToken),
+            "supply-landed-cost" => await GetSupplyLandedCostPdfAsync(id, language, format, selectedGrouping?.ToQueryValue(), operationsDbContext, catalogDbContext, identityDbContext, reportingDbContext, currentUser, clock, exportService, documentJobs, httpRequest, cancellationToken),
             "merchant-statement" => await GetMerchantStatementPdfAsync(id, language, format, null, null, crmDbContext, operationsDbContext, paymentsDbContext, identityDbContext, reportingDbContext, merchantAccountService, currentUser, clock, exportService, documentJobs, httpRequest, cancellationToken),
-            "stocktake-summary" => await GetStocktakeSummaryPdfAsync(id, language, format, operationsDbContext, catalogDbContext, inventoryDbContext, identityDbContext, reportingDbContext, currentUser, clock, exportService, documentJobs, httpRequest, cancellationToken),
+            "stocktake-summary" => await GetStocktakeSummaryPdfAsync(id, language, format, selectedGrouping?.ToQueryValue(), operationsDbContext, catalogDbContext, inventoryDbContext, identityDbContext, reportingDbContext, currentUser, clock, exportService, documentJobs, httpRequest, cancellationToken),
             _ => Results.NotFound()
         };
     }
@@ -360,6 +542,7 @@ public static partial class ReportsEndpoints
         OperationsDbContext operationsDbContext,
         PaymentsDbContext paymentsDbContext,
         FinanceDbContext financeDbContext,
+        MerchantAccountService merchantAccountService,
         CancellationToken cancellationToken)
     {
         var operationEffects = await operationsDbContext.OperationLogs.AsNoTracking()
@@ -375,26 +558,10 @@ public static partial class ReportsEndpoints
                         : operation.OperationLines.Sum(line => (decimal?)line.LineTotal) ?? 0m)
             })
             .ToListAsync(cancellationToken);
-        var effectiveOperationIds = operationEffects.Where(value => value.Effect != 0m).Select(value => value.Id).ToArray();
         var operationNet = operationEffects.Sum(value => value.Effect);
 
-        var confirmedSubLogs = await paymentsDbContext.InstallmentSubLogs.AsNoTracking()
-            .Where(value => !value.MainLog.IsDeleted && value.SubLogStatus == "Confirmed" && effectiveOperationIds.Contains(value.MainLog.OperationId))
-            .SumAsync(value => (decimal?)value.Amount, cancellationToken) ?? 0m;
-        var cashTotals = await paymentsDbContext.CashRecords.AsNoTracking()
-            .Where(value => value.Status == Completed && value.OperationId.HasValue && effectiveOperationIds.Contains(value.OperationId.Value))
-            .GroupBy(value => value.PaymentType)
-            .Select(group => new { PaymentType = group.Key, Amount = group.Sum(value => value.Amount) })
-            .ToDictionaryAsync(value => value.PaymentType, value => value.Amount, cancellationToken);
-        var adjustmentTotals = await paymentsDbContext.FinancialAdjustments.AsNoTracking()
-            .Where(value => value.Status == Completed)
-            .GroupBy(value => value.AdjustmentType)
-            .Select(group => new { AdjustmentType = group.Key, Amount = group.Sum(value => value.Amount) })
-            .ToDictionaryAsync(value => value.AdjustmentType, value => value.Amount, cancellationToken);
-
         // Treasury metrics are derived from the immutable Finance ledger rather
-        // than mutable payment projections. Legacy rows above are retained only
-        // for backwards-compatible operation-scope discovery.
+        // than mutable payment projections.
         var ledgerRows = await financeDbContext.FinanceLedgerEntries.AsNoTracking()
             .Include(value => value.FinanceAccount)
             .Where(value => value.Status == "Posted")
@@ -403,18 +570,11 @@ public static partial class ReportsEndpoints
         var actualCollected = ledgerRows
             .Where(value => value.Direction == "Credit" && value.SourceType is "MerchantCollection" or "CashRecord" or "InstallmentSubLog")
             .Sum(value => value.Amount);
-        var openObligations = paymentsDbContext.MerchantOperationObligations.AsNoTracking()
-            .Where(value => value.Status != "Settled" && value.Status != "Reversed")
-            .Select(value => new
-            {
-                value.SourceType,
-                Remaining = value.OriginalAmount - (paymentsDbContext.EffectiveAllocations()
-                    .Where(allocation => allocation.ObligationId == value.Id)
-                    .Sum(allocation => (decimal?)allocation.Amount) ?? 0m)
-            });
-        var obligationRows = await openObligations.ToListAsync(cancellationToken);
-        var openingRemaining = obligationRows.Where(value => value.SourceType == "OpeningBalanceCharge").Sum(value => value.Remaining);
-        var merchantRemaining = obligationRows.Sum(value => value.Remaining);
+        var merchantIds = await paymentsDbContext.MerchantReceivableAccounts.AsNoTracking()
+            .Select(value => value.MerchantId).ToArrayAsync(cancellationToken);
+        var merchantProjections = await merchantAccountService.GetSettlementProjectionsAsync(merchantIds, cancellationToken);
+        var openingRemaining = merchantProjections.Values.Sum(value => value.OpeningRemaining);
+        var merchantRemaining = merchantProjections.Values.Sum(value => value.AmountDue);
         var cashExpected = ledgerRows.Where(value => value.AccountType == FinanceLedgerService.CashOnHand).Sum(value => value.Direction == "Credit" ? value.Amount : -value.Amount);
         var bankExpected = ledgerRows.Where(value => value.AccountType == FinanceLedgerService.BankAccount).Sum(value => value.Direction == "Credit" ? value.Amount : -value.Amount);
         var walletExpected = ledgerRows.Where(value => value.AccountType == FinanceLedgerService.Wallet).Sum(value => value.Direction == "Credit" ? value.Amount : -value.Amount);
@@ -460,12 +620,25 @@ public static partial class ReportsEndpoints
 
         var request = NormalizeReportPage(page, pageSize, forExport ? reportingOptions.Value.MaxExportRows + 1 : reportingOptions.Value.MaxPageSize, forExport);
         var total = await query.CountAsync(cancellationToken);
-        var balances = await query
-            .OrderBy(balance => balance.Location.Name)
+        var allBalances = await query.ToListAsync(cancellationToken);
+        var sortSkuIds = allBalances.Select(balance => balance.SkuId).Distinct().ToArray();
+        var sortSkus = await catalogDbContext.Skus.AsNoTracking()
+            .Where(sku => sortSkuIds.Contains(sku.Id))
+            .Select(sku => new { sku.Id, ProductName = sku.Product.Name, sku.ColorName, sku.PowerSign, sku.PowerValue, sku.Size, sku.SkuCode })
+            .ToDictionaryAsync(sku => sku.Id, cancellationToken);
+        var balances = allBalances
+            .OrderBy(balance => balance.Location.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(balance => sortSkus.TryGetValue(balance.SkuId, out var sku) ? sku.ProductName : "", StringComparer.OrdinalIgnoreCase)
+            .ThenBy(balance => sortSkus.TryGetValue(balance.SkuId, out var sku) ? sku.ColorName : "", StringComparer.OrdinalIgnoreCase)
+            .ThenBy(balance => sortSkus.TryGetValue(balance.SkuId, out var sku) && (sku.PowerValue.HasValue || !string.IsNullOrWhiteSpace(sku.Size)) ? 0 : 1)
+            .ThenBy(balance => sortSkus.TryGetValue(balance.SkuId, out var sku) && sku.PowerValue.HasValue
+                ? (sku.PowerSign == "-" ? -Math.Abs(sku.PowerValue.Value) : Math.Abs(sku.PowerValue.Value)) : ParseReportSize(sku?.Size))
+            .ThenBy(balance => sortSkus.TryGetValue(balance.SkuId, out var sku) ? sku.Size : "", StringComparer.OrdinalIgnoreCase)
+            .ThenBy(balance => sortSkus.TryGetValue(balance.SkuId, out var sku) ? sku.SkuCode : "", StringComparer.OrdinalIgnoreCase)
             .ThenBy(balance => balance.SkuId)
             .Skip(request.Skip)
             .Take(request.PageSize)
-            .ToListAsync(cancellationToken);
+            .ToList();
 
         var skuIds = balances.Select(balance => balance.SkuId).Distinct().ToArray();
         var loosePieces = await inventoryDbContext.OpenedPieceLots
@@ -473,6 +646,24 @@ public static partial class ReportsEndpoints
             .GroupBy(lot => new { lot.LocationId, lot.SkuId })
             .Select(group => new { group.Key.LocationId, group.Key.SkuId, LoosePieces = group.Sum(lot => lot.LoosePieceQuantity) })
             .ToDictionaryAsync(value => (value.LocationId, value.SkuId), value => value.LoosePieces, cancellationToken);
+        var batches = await inventoryDbContext.InventoryBatches
+            .AsNoTracking()
+            .Where(batch => skuIds.Contains(batch.SkuId) && (!effectiveLocationId.HasValue || batch.LocationId == effectiveLocationId.Value))
+            .Select(batch => new { batch.Id, batch.LocationId, batch.SkuId, batch.LotNumber, batch.ExpiryDate, batch.Quantity, batch.IsQuarantined })
+            .ToListAsync(cancellationToken);
+        var batchPieces = await inventoryDbContext.OpenedPieceLots
+            .AsNoTracking()
+            .Where(lot => skuIds.Contains(lot.SkuId) && (!effectiveLocationId.HasValue || lot.LocationId == effectiveLocationId.Value))
+            .GroupBy(lot => new { lot.LocationId, lot.SkuId, lot.SourceBatchId, lot.LotNumber, lot.BatchExpiryDate })
+            .Select(group => new { group.Key.LocationId, group.Key.SkuId, group.Key.SourceBatchId, group.Key.LotNumber, group.Key.BatchExpiryDate, LoosePieces = group.Sum(lot => lot.LoosePieceQuantity) })
+            .ToListAsync(cancellationToken);
+        var activeLooseHolds = await (from allocation in inventoryDbContext.StockPieceReservationAllocations.AsNoTracking()
+                                      join reservation in inventoryDbContext.StockPieceReservations.AsNoTracking() on allocation.ReservationId equals reservation.Id
+                                      where reservation.Status == "Active" && allocation.SourceKind == "OpenedPieceLot" && skuIds.Contains(reservation.SkuId) &&
+                                            (!effectiveLocationId.HasValue || reservation.LocationId == effectiveLocationId.Value)
+                                      group allocation by new { reservation.LocationId, reservation.SkuId } into grouped
+                                      select new { grouped.Key.LocationId, grouped.Key.SkuId, HeldPieces = grouped.Sum(value => value.PieceQuantity) })
+            .ToDictionaryAsync(value => (value.LocationId, value.SkuId), value => value.HeldPieces, cancellationToken);
         var skus = await catalogDbContext.Skus
             .Include(sku => sku.Product)
             .Where(sku => skuIds.Contains(sku.Id))
@@ -482,13 +673,66 @@ public static partial class ReportsEndpoints
         {
             skus.TryGetValue(balance.SkuId, out var sku);
             loosePieces.TryGetValue((balance.LocationId, balance.SkuId), out var loosePieceQuantity);
+            activeLooseHolds.TryGetValue((balance.LocationId, balance.SkuId), out var heldLoosePieceQuantity);
+            var missingSkuSuffix = balance.SkuId.ToString("N")[..8].ToUpperInvariant();
+            var productId = sku?.Product.Id ?? balance.SkuId;
+            var productName = sku?.Product.Name ?? $"Uncatalogued product [{missingSkuSuffix}]";
+            var skuCode = sku?.SkuCode ?? $"Missing SKU [{missingSkuSuffix}]";
+            var piecesPerPack = sku?.Product.PiecesPerPack;
+            var skuBatches = batches.Where(item => item.LocationId == balance.LocationId && item.SkuId == balance.SkuId).ToArray();
+            var skuBatchPieces = batchPieces.Where(item => item.LocationId == balance.LocationId && item.SkuId == balance.SkuId).ToArray();
+            var normalBatchPacks = skuBatches.Where(item => !item.IsQuarantined).Sum(item => item.Quantity);
+            var balancePackQuantity = balance.AvailableQty + balance.ReservedInWarehouseQty + balance.ReservedWithRepQty;
+            var missingNormalPacks = Math.Max(0, balancePackQuantity - normalBatchPacks);
+            var batchBalanceMismatch = normalBatchPacks > balancePackQuantity;
+            var quarantinedPacks = skuBatches.Where(item => item.IsQuarantined).Sum(item => item.Quantity);
+            var detailItems = new List<ReportItemDetail>();
+            foreach (var batch in skuBatches)
+            {
+                var opened = skuBatchPieces.Where(item => item.SourceBatchId == batch.Id).Sum(item => item.LoosePieces);
+                detailItems.Add(new ReportItemDetail(productId, productName, balance.SkuId, skuCode, string.Join(" · ", new[] { sku?.ColorName, sku?.PowerValue.HasValue == true ? $"{sku.PowerSign}{sku.PowerValue.Value.ToString(CultureInfo.InvariantCulture)}" : null, sku?.Size }.Where(value => !string.IsNullOrWhiteSpace(value))),
+                    balance.LocationId, balance.Location.Name, batch.LotNumber, batch.ExpiryDate, batch.Quantity,
+                    0, opened, piecesPerPack.HasValue ? batch.Quantity * piecesPerPack.Value + opened : opened,
+                    null, null, piecesPerPack.HasValue || batch.Quantity == 0, null, null, null, null, null, null, null, null,
+                    piecesPerPack.HasValue ? "pieces" : null, null, batch.IsQuarantined, string.IsNullOrWhiteSpace(batch.LotNumber), true));
+            }
+            foreach (var opened in skuBatchPieces.Where(item => skuBatches.All(batch => batch.Id != item.SourceBatchId) && item.LoosePieces > 0))
+            {
+                detailItems.Add(new ReportItemDetail(productId, productName, balance.SkuId, skuCode, string.Join(" · ", new[] { sku?.ColorName, sku?.PowerValue.HasValue == true ? $"{sku.PowerSign}{sku.PowerValue.Value.ToString(CultureInfo.InvariantCulture)}" : null, sku?.Size }.Where(value => !string.IsNullOrWhiteSpace(value))),
+                    balance.LocationId, balance.Location.Name, opened.LotNumber, opened.BatchExpiryDate, 0, 0, opened.LoosePieces, opened.LoosePieces,
+                    null, null, true, null, null, null, null, null, null, null, null, "piece", null, false, true, true));
+            }
+            if (missingNormalPacks > 0)
+            {
+                detailItems.Add(new ReportItemDetail(productId, productName, balance.SkuId, skuCode, string.Join(" · ", new[] { sku?.ColorName, sku?.PowerValue.HasValue == true ? $"{sku.PowerSign}{sku.PowerValue.Value.ToString(CultureInfo.InvariantCulture)}" : null, sku?.Size }.Where(value => !string.IsNullOrWhiteSpace(value))),
+                    balance.LocationId, balance.Location.Name, null, null, missingNormalPacks, 0, 0,
+                    piecesPerPack.HasValue ? missingNormalPacks * piecesPerPack.Value : 0,
+                    null, null, piecesPerPack.HasValue, null, null, null, null, null, null, null, null,
+                    piecesPerPack.HasValue ? "pieces" : null, null, false, true, true));
+            }
+            var totalPieces = detailItems.Sum(item => item.PhysicalPieces);
+            var totalBoxes = detailItems.Sum(item => item.Boxes);
+            var totalLoose = detailItems.Sum(item => item.LoosePieces);
+            var totalPacks = totalBoxes;
+            var conversionComplete = piecesPerPack.HasValue || totalPacks == 0;
+            if (batchBalanceMismatch)
+                detailItems = detailItems.Select(item => item with { HasBatchBalanceMismatch = true }).ToList();
+            var summaryItem = new ReportItemDetail(productId, productName, balance.SkuId, skuCode, string.Join(" · ", new[] { sku?.ColorName, sku?.PowerValue.HasValue == true ? $"{sku.PowerSign}{sku.PowerValue.Value.ToString(CultureInfo.InvariantCulture)}" : null, sku?.Size }.Where(value => !string.IsNullOrWhiteSpace(value))),
+                balance.LocationId, balance.Location.Name, null, null, totalBoxes, 0, totalLoose, totalPieces,
+                piecesPerPack.HasValue ? (balance.ReservedInWarehouseQty + balance.ReservedWithRepQty) * piecesPerPack.Value + heldLoosePieceQuantity : null,
+                piecesPerPack.HasValue ? balance.AvailableQty * piecesPerPack.Value + Math.Max(0, loosePieceQuantity - heldLoosePieceQuantity) : null,
+                conversionComplete, null, null, null, null, null, null, null, null,
+                piecesPerPack.HasValue ? "pieces" : null, null, false, false, false,
+                piecesPerPack.HasValue ? quarantinedPacks * piecesPerPack.Value : (int?)null,
+                batchBalanceMismatch);
+            var items = new[] { summaryItem }.Concat(detailItems).ToArray();
             return new StockReportRow(
                 balance.LocationId,
                 balance.Location.Name,
                 balance.Location.LocationType,
                 balance.SkuId,
-                sku?.SkuCode,
-                sku?.Product.Name,
+                skuCode,
+                productName,
                 balance.AvailableQty,
                 balance.ReservedInWarehouseQty,
                 balance.ReservedWithRepQty,
@@ -497,7 +741,8 @@ public static partial class ReportsEndpoints
                 sku?.ColorName,
                 sku?.Product.PiecesPerPack,
                 loosePieceQuantity,
-                sku?.Product.ProductType);
+                sku?.Product.ProductType,
+                items);
         }).ToList();
 
         return Results.Ok(new PagedResult<StockReportRow>(rows, request.Page, request.PageSize, total));
@@ -506,6 +751,7 @@ public static partial class ReportsEndpoints
     private static async Task<IResult> GetStockCsvAsync(
         Guid? locationId,
         string? language,
+        string? groupingLevel,
         InventoryDbContext inventoryDbContext,
         CatalogDbContext catalogDbContext,
         ReportingDbContext reportingDbContext,
@@ -515,10 +761,12 @@ public static partial class ReportsEndpoints
         IOptions<ReportingOptions> reportingOptions,
         CancellationToken cancellationToken)
     {
+        if (ValidateItemGrouping(groupingLevel, "stock", out var selectedGrouping) is { } groupingError) return groupingError;
         var result = await GetStockReportAsync(locationId, inventoryDbContext, catalogDbContext, currentUser, reportingOptions, cancellationToken, 1, reportingOptions.Value.MaxExportRows + 1, forExport: true);
         if (result is IValueHttpResult { Value: PagedResult<StockReportRow> rows })
         {
-            return await ExportLegacyCsvAsync("stock", rows.Items.ToList(), language, reportingDbContext, currentUser, clock, exportService, reportingOptions, cancellationToken);
+            if (rows.TotalCount > reportingOptions.Value.MaxExportRows) return TooManySourceRows(reportingOptions.Value.MaxExportRows);
+            return await ExportLegacyCsvAsync("stock", rows.Items.ToList(), language, reportingDbContext, currentUser, clock, exportService, reportingOptions, cancellationToken, selectedGrouping);
         }
 
         return result;
@@ -528,6 +776,8 @@ public static partial class ReportsEndpoints
         DateTime? to,
         string? operationType,
         OperationsDbContext operationsDbContext,
+        CatalogDbContext catalogDbContext,
+        ICurrentUser currentUser,
         IOptions<ReportingOptions> reportingOptions,
         CancellationToken cancellationToken,
         int page = 1,
@@ -582,6 +832,12 @@ public static partial class ReportsEndpoints
             .Take(request.PageSize)
             .ToListAsync(cancellationToken);
 
+        var operationSkuIds = operations.SelectMany(operation => operation.OperationLines).Select(line => line.SkuId).Distinct().ToArray();
+        var productBySku = await catalogDbContext.Skus.AsNoTracking()
+            .Where(sku => operationSkuIds.Contains(sku.Id))
+            .Select(sku => new { sku.Id, sku.ProductId })
+            .ToDictionaryAsync(sku => sku.Id, cancellationToken);
+
         var rows = operations.Select(operation => new OperationReportRow(
             operation.Id,
             operation.OperationNumber,
@@ -595,7 +851,10 @@ public static partial class ReportsEndpoints
             operation.OperationLines.Sum(line => line.BonusQuantity),
             operation.OperationLines.Sum(line => line.LineTotal),
             operation.CreatedAt,
-            operation.ConfirmedAt)).ToList();
+            operation.ConfirmedAt)
+        {
+            Items = operation.OperationLines.Select(line => ToReportItemDetail(operation, line, currentUser.Role, productBySku.GetValueOrDefault(line.SkuId)?.ProductId)).ToArray()
+        }).ToList();
 
         return Results.Ok(new PagedResult<OperationReportRow>(rows, request.Page, request.PageSize, total));
     }
@@ -605,7 +864,9 @@ public static partial class ReportsEndpoints
         DateTime? to,
         string? operationType,
         string? language,
+        string? groupingLevel,
         OperationsDbContext operationsDbContext,
+        CatalogDbContext catalogDbContext,
         ReportingDbContext reportingDbContext,
         ICurrentUser currentUser,
         IClock clock,
@@ -613,10 +874,12 @@ public static partial class ReportsEndpoints
         IOptions<ReportingOptions> reportingOptions,
         CancellationToken cancellationToken)
     {
-        var result = await GetOperationsReportAsync(from, to, operationType, operationsDbContext, reportingOptions, cancellationToken, 1, reportingOptions.Value.MaxExportRows + 1, forExport: true);
+        if (ValidateItemGrouping(groupingLevel, "operations", out var selectedGrouping) is { } groupingError) return groupingError;
+        var result = await GetOperationsReportAsync(from, to, operationType, operationsDbContext, catalogDbContext, currentUser, reportingOptions, cancellationToken, 1, reportingOptions.Value.MaxExportRows + 1, forExport: true);
         if (result is IValueHttpResult { Value: PagedResult<OperationReportRow> rows })
         {
-            return await ExportLegacyCsvAsync("operations", rows.Items.ToList(), language, reportingDbContext, currentUser, clock, exportService, reportingOptions, cancellationToken);
+            if (rows.TotalCount > reportingOptions.Value.MaxExportRows) return TooManySourceRows(reportingOptions.Value.MaxExportRows);
+            return await ExportLegacyCsvAsync("operations", rows.Items.ToList(), language, reportingDbContext, currentUser, clock, exportService, reportingOptions, cancellationToken, selectedGrouping);
         }
 
         return result;
@@ -624,73 +887,205 @@ public static partial class ReportsEndpoints
     private static async Task<IResult> GetPaymentsReportAsync(
         OperationsDbContext operationsDbContext,
         PaymentsDbContext paymentsDbContext,
+        MerchantAccountService merchantAccountService,
         IOptions<ReportingOptions> reportingOptions,
         CancellationToken cancellationToken,
         int page = 1,
         int pageSize = 50,
         string? sortBy = null,
         string? sortDirection = null,
-        bool forExport = false)
+        bool forExport = false,
+        string? search = null)
     {
         var allowedSorts = new HashSet<string>(StringComparer.Ordinal) { "lastModifiedAt", "totalAmount" };
         if (!TryNormalizeSort(sortBy, sortDirection, allowedSorts, "lastModifiedAt", out var normalizedSort, out var descending))
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["sortBy"] = ["Sort field is not valid."] });
         }
+        var term = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        var lower = term?.ToLowerInvariant();
+        var resolved = term is null ? null : await PaymentReferenceService.ResolveRecordAsync(paymentsDbContext, term, cancellationToken);
+        Guid[] opFilter = [];
+        if (lower is not null)
+        {
+            var matchedOpIds = await operationsDbContext.OperationLogs.AsNoTracking()
+                .Where(op => !op.IsDeleted && op.OperationNumber.ToLower().Contains(lower))
+                .Select(op => op.Id)
+                .ToListAsync(cancellationToken);
+            matchedOpIds.AddRange(await paymentsDbContext.CashRecords.AsNoTracking()
+                .Where(c => c.OperationId.HasValue && (c.Reference.ToLower().Contains(lower) || (c.TransactionReference != null && c.TransactionReference.ToLower().Contains(lower))))
+                .Select(c => c.OperationId!.Value)
+                .ToListAsync(cancellationToken));
+            if (resolved is not null)
+            {
+                matchedOpIds.AddRange(await PaymentReferenceService.GetLinkedOperationIdsAsync(paymentsDbContext, resolved, cancellationToken));
+            }
+            opFilter = matchedOpIds.Distinct().ToArray();
+        }
+
+        // Model A: Unified real payment activity = OtherPayments (MainPaymentLogs where MerchantId == null)
+        // + Merchant Collections (MerchantAccountCollectionDrafts, COL-*).
+        // If searching an explicit legacy PAY-* reference, allow matching that legacy row read-only.
+        var explicitLegacyPayId = resolved is { Kind: "PAY" } ? resolved.Id : (Guid?)null;
         var query = paymentsDbContext.MainPaymentLogs
             .Include(log => log.InstallmentSubLogs)
-            .Where(log => !log.IsDeleted)
+            .Where(log => !log.IsDeleted && (log.MerchantId == null || (explicitLegacyPayId.HasValue && log.Id == explicitLegacyPayId.Value)))
             .AsQueryable();
+        var draftQuery = paymentsDbContext.MerchantAccountCollectionDrafts.AsNoTracking()
+            .Include(draft => draft.Account)
+            .AsQueryable();
+
+        if (lower is not null)
+        {
+            var resolvedId = resolved?.Id;
+            query = query.Where(log =>
+                (resolvedId.HasValue && log.Id == resolvedId.Value) ||
+                log.Reference.ToLower().Contains(lower) ||
+                opFilter.Contains(log.OperationId) ||
+                log.InstallmentSubLogs.Any(sub =>
+                    sub.Reference.ToLower().Contains(lower) ||
+                    (sub.TransactionReference != null && sub.TransactionReference.ToLower().Contains(lower))));
+            draftQuery = draftQuery.Where(draft =>
+                (resolvedId.HasValue && draft.Id == resolvedId.Value) ||
+                draft.Reference.ToLower().Contains(lower) ||
+                (draft.TransactionReference != null && draft.TransactionReference.ToLower().Contains(lower)) ||
+                (draft.SourceOperationId.HasValue && opFilter.Contains(draft.SourceOperationId.Value)));
+        }
+
         var request = NormalizeReportPage(page, pageSize, forExport ? reportingOptions.Value.MaxExportRows + 1 : reportingOptions.Value.MaxPageSize, forExport);
-        var total = await query.CountAsync(cancellationToken);
-        var ordered = normalizedSort == "totalAmount"
-            ? (descending ? query.OrderByDescending(log => log.TotalAmount) : query.OrderBy(log => log.TotalAmount))
-            : (descending ? query.OrderByDescending(log => log.LastModifiedAt) : query.OrderBy(log => log.LastModifiedAt));
-        var logs = await ordered
-            .Skip(request.Skip)
-            .Take(request.PageSize)
-            .ToListAsync(cancellationToken);
-        var operationIds = logs.Select(log => log.OperationId).Distinct().ToArray();
-        var operationContexts = await operationsDbContext.OperationLogs
-            .Where(operation => operationIds.Contains(operation.Id))
-            .ToDictionaryAsync(operation => operation.Id, operation => new { operation.OperationNumber, operation.ClientId }, cancellationToken);
+        var logs = await query.ToListAsync(cancellationToken);
+        var drafts = await draftQuery.ToListAsync(cancellationToken);
+
+        var operationIds = logs.Select(log => log.OperationId)
+            .Concat(drafts.Where(draft => draft.SourceOperationId.HasValue).Select(draft => draft.SourceOperationId!.Value))
+            .Distinct()
+            .ToArray();
+        var operationContexts = operationIds.Length == 0
+            ? new Dictionary<Guid, (string OperationNumber, Guid? ClientId, string Status, string OperationType, decimal DeliveryFee, decimal CodCharge)>()
+            : await operationsDbContext.OperationLogs.AsNoTracking()
+                .Where(operation => operationIds.Contains(operation.Id))
+                .ToDictionaryAsync(operation => operation.Id, operation => (
+                    operation.OperationNumber, operation.ClientId, operation.Status, operation.OperationType,
+                    operation.DeliveryFee, operation.CodCharge), cancellationToken);
         var logIds = logs.Select(log => log.Id).ToArray();
-        var cashByOperation = (await paymentsDbContext.CashRecords
-            .Where(record => record.OperationId.HasValue && operationIds.Contains(record.OperationId.Value))
-            .ToListAsync(cancellationToken))
-            .GroupBy(record => record.OperationId!.Value)
-            .ToDictionary(group => group.Key, group => (IReadOnlyList<CashRecord>)group.ToList());
-        var adjustmentsByLog = (await paymentsDbContext.FinancialAdjustments
-            .Where(adjustment => adjustment.PaymentLogId.HasValue && logIds.Contains(adjustment.PaymentLogId.Value))
-            .ToListAsync(cancellationToken))
-            .GroupBy(adjustment => adjustment.PaymentLogId!.Value)
-            .ToDictionary(group => group.Key, group => (IReadOnlyList<FinancialAdjustment>)group.ToList());
-        var rows = logs.Select(log =>
+        var entitlements = operationIds.Length == 0 ? [] : await PaymentReadState.LoadEntitlementsAsync(paymentsDbContext, operationIds, cancellationToken);
+        var cashByOperation = operationIds.Length == 0
+            ? new Dictionary<Guid, IReadOnlyList<CashRecord>>()
+            : (await paymentsDbContext.CashRecords
+                .Where(record => record.OperationId.HasValue && operationIds.Contains(record.OperationId.Value))
+                .ToListAsync(cancellationToken))
+                .GroupBy(record => record.OperationId!.Value)
+                .ToDictionary(group => group.Key, group => (IReadOnlyList<CashRecord>)group.ToList());
+        var adjustmentsByLog = logIds.Length == 0
+            ? new Dictionary<Guid, IReadOnlyList<FinancialAdjustment>>()
+            : (await paymentsDbContext.FinancialAdjustments
+                .Where(adjustment => adjustment.PaymentLogId.HasValue && logIds.Contains(adjustment.PaymentLogId.Value))
+                .ToListAsync(cancellationToken))
+                .GroupBy(adjustment => adjustment.PaymentLogId!.Value)
+                .ToDictionary(group => group.Key, group => (IReadOnlyList<FinancialAdjustment>)group.ToList());
+        var merchantIds = logs
+            .Select(log => log.MerchantId ?? (operationContexts.TryGetValue(log.OperationId, out var opCtx) ? opCtx.ClientId : null))
+            .Where(value => value.HasValue).Select(value => value!.Value).Distinct().ToArray();
+        IReadOnlyDictionary<Guid, MerchantAccountSettlementProjection> merchantProjections = merchantIds.Length == 0
+            ? new Dictionary<Guid, MerchantAccountSettlementProjection>()
+            : await merchantAccountService.GetSettlementProjectionsAsync(merchantIds, cancellationToken);
+
+        var combined = new List<PaymentReportRow>(logs.Count + drafts.Count);
+        combined.AddRange(logs.Select(log =>
         {
             var balance = PaymentBalanceCalculator.Calculate(
                 log,
                 adjustmentsByLog.GetValueOrDefault(log.Id, []),
                 cashByOperation.GetValueOrDefault(log.OperationId, []));
+            var hasOperation = operationContexts.TryGetValue(log.OperationId, out var operation);
+            var entitlement = entitlements.GetValueOrDefault(log.OperationId);
+            var resolvedState = PaymentReadState.Resolve(log.Status, hasOperation ? operation.Status : null, entitlement);
+            var merchantId = log.MerchantId ?? (hasOperation ? operation.ClientId : null);
+            if (merchantId.HasValue && merchantProjections.TryGetValue(merchantId.Value, out var projection) &&
+                projection.SettlementLiabilityByOperation.TryGetValue(log.OperationId, out var liability) &&
+                projection.RemainingByOperation.TryGetValue(log.OperationId, out var remaining))
+            {
+                balance = balance with
+                {
+                    AdjustedAmount = liability,
+                    ConfirmedCollections = Math.Max(liability - remaining, 0m),
+                    RemainingAmount = remaining
+                };
+            }
+            if ((hasOperation && operation.OperationType == "Return") ||
+                (hasOperation && operation.Status == "FailedDelivery" && entitlement is { Status: not "Cancelled" }))
+            {
+                balance = balance with { RemainingAmount = 0m };
+                resolvedState ??= "ReviewPending";
+            }
+            else if (resolvedState == "FailedDelivery")
+                balance = balance with { RemainingAmount = 0m };
+            else if (resolvedState is "Settled" or "RefundSettled" or "Cancelled")
+                balance = balance with { RemainingAmount = 0m, RefundDue = 0m };
+            var externalReferences = log.InstallmentSubLogs
+                .Select(sub => PaymentReferenceService.FormatExternalTransactionReference(sub.PaymentMethod ?? log.PaymentMethod, sub.TransactionReference))
+                .Concat(cashByOperation.GetValueOrDefault(log.OperationId, [])
+                    .Select(record => PaymentReferenceService.FormatExternalTransactionReference(record.SubType, record.TransactionReference)))
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
             return new PaymentReportRow(
                 log.Id,
                 log.OperationId,
-                null,
-                log.MerchantId ?? operationContexts.GetValueOrDefault(log.OperationId)?.ClientId,
+                hasOperation ? operation.OperationNumber : null,
+                merchantId,
                 log.PaymentMethod,
                 log.TotalAmount,
                 balance.ConfirmedCollections,
                 balance.RemainingAmount,
                 log.Status,
-                PaymentSettlementStatus(balance),
+                resolvedState ?? PaymentSettlementStatus(balance),
                 log.AssignedTo,
                 log.LastModifiedAt,
-                balance.RefundDue);
-        }).ToList();
+                balance.RefundDue)
+            {
+                Reference = log.Reference,
+                RecordKind = "OtherPayment",
+                ExternalTransactionReference = externalReferences.Length == 0 ? null : string.Join(", ", externalReferences),
+                ReturnSettlementRemaining = entitlement?.Remaining,
+                QuotedDeliveryFee = hasOperation && operation.DeliveryFee > 0m ? operation.DeliveryFee : null,
+                QuotedCodCharge = hasOperation && operation.CodCharge > 0m ? operation.CodCharge : null
+            };
+        }));
 
-        rows = rows.Select(row => row with
+        combined.AddRange(drafts.Select(draft =>
         {
-            OperationNumber = operationContexts.TryGetValue(row.OperationId, out var operation) ? operation.OperationNumber : null
-        }).ToList();
+            string? opNumber = draft.SourceOperationId.HasValue && operationContexts.TryGetValue(draft.SourceOperationId.Value, out var operation)
+                ? operation.OperationNumber
+                : null;
+            var isConfirmed = string.Equals(draft.Status, "Confirmed", StringComparison.OrdinalIgnoreCase);
+            var settlementStatus = isConfirmed ? "Settled" : (string.Equals(draft.Status, "Rejected", StringComparison.OrdinalIgnoreCase) ? "Cancelled" : "ReviewPending");
+            return new PaymentReportRow(
+                draft.Id,
+                draft.SourceOperationId ?? Guid.Empty,
+                opNumber,
+                draft.Account.MerchantId,
+                draft.PaymentMethod,
+                draft.Amount,
+                isConfirmed ? draft.Amount : 0m,
+                0m,
+                draft.Status,
+                settlementStatus,
+                draft.AssignedTo,
+                draft.ConfirmedAt ?? draft.DraftedAt,
+                0m)
+            {
+                Reference = draft.Reference,
+                RecordKind = "MerchantCollection",
+                ExternalTransactionReference = PaymentReferenceService.FormatExternalTransactionReference(draft.PaymentMethod, draft.TransactionReference)
+            };
+        }));
+
+        var orderedRows = normalizedSort == "totalAmount"
+            ? (descending ? combined.OrderByDescending(row => row.TotalAmount).ThenByDescending(row => row.LastModifiedAt) : combined.OrderBy(row => row.TotalAmount).ThenBy(row => row.LastModifiedAt))
+            : (descending ? combined.OrderByDescending(row => row.LastModifiedAt).ThenByDescending(row => row.Id) : combined.OrderBy(row => row.LastModifiedAt).ThenBy(row => row.Id));
+        var total = combined.Count;
+        var rows = orderedRows.Skip(request.Skip).Take(request.PageSize).ToList();
 
         return Results.Ok(new PagedResult<PaymentReportRow>(rows, request.Page, request.PageSize, total));
     }
@@ -699,6 +1094,7 @@ public static partial class ReportsEndpoints
         string? language,
         OperationsDbContext operationsDbContext,
         PaymentsDbContext paymentsDbContext,
+        MerchantAccountService merchantAccountService,
         ReportingDbContext reportingDbContext,
         ICurrentUser currentUser,
         IClock clock,
@@ -706,7 +1102,7 @@ public static partial class ReportsEndpoints
         IOptions<ReportingOptions> reportingOptions,
         CancellationToken cancellationToken)
     {
-        var result = await GetPaymentsReportAsync(operationsDbContext, paymentsDbContext, reportingOptions, cancellationToken, 1, reportingOptions.Value.MaxExportRows + 1, forExport: true);
+        var result = await GetPaymentsReportAsync(operationsDbContext, paymentsDbContext, merchantAccountService, reportingOptions, cancellationToken, 1, reportingOptions.Value.MaxExportRows + 1, forExport: true);
         if (result is IValueHttpResult { Value: PagedResult<PaymentReportRow> rows })
         {
             return await ExportLegacyCsvAsync("payments", rows.Items.ToList(), language, reportingDbContext, currentUser, clock, exportService, reportingOptions, cancellationToken);
@@ -719,6 +1115,8 @@ public static partial class ReportsEndpoints
         DateTime? to,
         string? status,
         OperationsDbContext operationsDbContext,
+        CatalogDbContext catalogDbContext,
+        ICurrentUser currentUser,
         IOptions<ReportingOptions> reportingOptions,
         CancellationToken cancellationToken,
         int page = 1,
@@ -771,23 +1169,38 @@ public static partial class ReportsEndpoints
             "landedTotal" => descending ? query.OrderByDescending(shipment => shipment.LandedTotal) : query.OrderBy(shipment => shipment.LandedTotal),
             _ => descending ? query.OrderByDescending(shipment => shipment.ShipmentDate) : query.OrderBy(shipment => shipment.ShipmentDate)
         };
-        var rows = await ordered
+        var shipments = await ordered
             .Skip(request.Skip)
             .Take(request.PageSize)
-            .Select(shipment => new SupplyLandedCostReportRow(
-                shipment.Id,
-                shipment.ShipmentNumber,
-                shipment.SupplierName,
-                shipment.InvoiceNumber,
-                shipment.ShipmentDate,
-                shipment.Status,
-                shipment.Lines.Sum(line => line.Quantity),
-                shipment.ProductSubtotal,
-                shipment.CostSubtotal,
-                shipment.LandedTotal,
-                shipment.InventoryReceiptOperationId,
-                shipment.InventoryReceiptOperation == null ? null : shipment.InventoryReceiptOperation.OperationNumber))
             .ToListAsync(cancellationToken);
+
+        var skuIds = shipments.SelectMany(shipment => shipment.Lines).Select(line => line.SkuId).Distinct().ToArray();
+        var skuProducts = await catalogDbContext.Skus.AsNoTracking()
+            .Where(sku => skuIds.Contains(sku.Id))
+            .Select(sku => new { sku.Id, sku.ProductId, sku.Product.PiecesPerPack, sku.ColorName, sku.PowerSign, sku.PowerValue, sku.Size })
+            .ToDictionaryAsync(sku => sku.Id, cancellationToken);
+        var rows = shipments.Select(shipment => new SupplyLandedCostReportRow(
+            shipment.Id,
+            shipment.ShipmentNumber,
+            shipment.SupplierName,
+            shipment.InvoiceNumber,
+            shipment.ShipmentDate,
+            shipment.Status,
+            shipment.Lines.Sum(line => line.Quantity),
+            shipment.ProductSubtotal,
+            shipment.CostSubtotal,
+            shipment.LandedTotal,
+            shipment.InventoryReceiptOperationId,
+            shipment.InventoryReceiptOperation?.OperationNumber)
+        {
+            HasImportCosts = shipment.Costs.Count > 0,
+            Items = shipment.Lines.Select((line, index) =>
+            {
+                skuProducts.TryGetValue(line.SkuId, out var sku);
+                var hasCompleteCostData = shipment.Costs.Count > 0 && shipment.Lines.Count > 0 && shipment.Lines.All(item => item.UnitPrice.HasValue);
+                return ToSupplyItemDetail(line, sku?.ProductId, $"{shipment.ShipmentNumber} / line {index + 1}", sku?.ColorName, sku?.PowerSign, sku?.PowerValue, sku?.Size, hasCompleteCostData);
+            }).ToArray()
+        }).ToList();
 
         return Results.Ok(new PagedResult<SupplyLandedCostReportRow>(rows, request.Page, request.PageSize, total));
     }
@@ -797,7 +1210,9 @@ public static partial class ReportsEndpoints
         DateTime? to,
         string? status,
         string? language,
+        string? groupingLevel,
         OperationsDbContext operationsDbContext,
+        CatalogDbContext catalogDbContext,
         ReportingDbContext reportingDbContext,
         ICurrentUser currentUser,
         IClock clock,
@@ -805,10 +1220,12 @@ public static partial class ReportsEndpoints
         IOptions<ReportingOptions> reportingOptions,
         CancellationToken cancellationToken)
     {
-        var result = await GetSupplyLandedCostReportAsync(from, to, status, operationsDbContext, reportingOptions, cancellationToken, 1, reportingOptions.Value.MaxExportRows + 1, forExport: true);
+        if (ValidateItemGrouping(groupingLevel, "supply", out var selectedGrouping) is { } groupingError) return groupingError;
+        var result = await GetSupplyLandedCostReportAsync(from, to, status, operationsDbContext, catalogDbContext, currentUser, reportingOptions, cancellationToken, 1, reportingOptions.Value.MaxExportRows + 1, forExport: true);
         if (result is IValueHttpResult { Value: PagedResult<SupplyLandedCostReportRow> rows })
         {
-            return await ExportLegacyCsvAsync("supply", rows.Items.ToList(), language, reportingDbContext, currentUser, clock, exportService, reportingOptions, cancellationToken);
+            if (rows.TotalCount > reportingOptions.Value.MaxExportRows) return TooManySourceRows(reportingOptions.Value.MaxExportRows);
+            return await ExportLegacyCsvAsync("supply", rows.Items.ToList(), language, reportingDbContext, currentUser, clock, exportService, reportingOptions, cancellationToken, selectedGrouping);
         }
 
         return result;
@@ -817,7 +1234,9 @@ public static partial class ReportsEndpoints
         Guid id,
         string? language,
         string? format,
+        string? groupingLevel,
         OperationsDbContext operationsDbContext,
+        CatalogDbContext catalogDbContext,
         IdentityDbContext identityDbContext,
         ReportingDbContext reportingDbContext,
         ICurrentUser currentUser,
@@ -828,7 +1247,8 @@ public static partial class ReportsEndpoints
         CancellationToken cancellationToken)
     {
         if (!TryResolveExportFormat(format, [ExportFormat.Pdf, ExportFormat.Excel], out var exportFormat)) return InvalidExportFormat();
-        if (!ReportingServiceCollectionExtensions.TryParseLanguage(language, out _)) return InvalidDocumentLanguage();
+        if (!ReportingServiceCollectionExtensions.TryParseLanguage(language, out var documentLanguage)) return InvalidDocumentLanguage();
+        if (ValidateItemGrouping(groupingLevel, "supply-landed-cost", out var selectedGrouping) is { } groupingError) return groupingError;
 
         var shipment = await operationsDbContext.SupplyShipments
             .Include(value => value.Lines)
@@ -854,9 +1274,12 @@ public static partial class ReportsEndpoints
             new("Supplier", shipment.SupplierName),
             new("Invoice", shipment.InvoiceNumber ?? "-"),
             new("Status", shipment.Status),
-            new("Products", FormatMoney(shipment.ProductSubtotal)),
-            new("Import costs", FormatMoney(shipment.CostSubtotal)),
-            new("Landed total", FormatMoney(shipment.LandedTotal)),
+            new("Supplier product subtotal", shipment.Lines.Count > 0 && shipment.Lines.All(line => line.UnitPrice.HasValue)
+                ? FormatMoney(shipment.ProductSubtotal) : Localized("Cost unavailable", documentLanguage)),
+            new("Import cost total", shipment.Costs.Count > 0
+                ? FormatMoney(shipment.CostSubtotal) : Localized("Cost unavailable", documentLanguage)),
+            new("Landed cost total", shipment.Lines.Count > 0 && shipment.Lines.All(line => line.UnitPrice.HasValue) && shipment.Costs.Count > 0
+                ? FormatMoney(shipment.LandedTotal) : Localized("Cost unavailable", documentLanguage)),
             new("Receipt operation", receiptOperationNumber ?? "-")
         };
 
@@ -878,17 +1301,16 @@ public static partial class ReportsEndpoints
                 [
                     new PdfTableSection(
                         "SKU landed costs",
-                        ["SKU", "Product", "Qty", "Unit price", "Line", "Allocated", "Landed unit", "Lot", "Expiry"],
+                        ["SKU", "Product", "Qty", "Unit price", "Line", "Allocated", "Landed unit", "Expiry"],
                         shipment.Lines.Select(line => (IReadOnlyList<string>)new[]
                         {
                             line.SkuCodeSnapshot,
                             line.ProductNameSnapshot,
                             line.Quantity.ToString(),
-                            line.UnitPrice?.ToString("0.####") ?? "-",
-                            FormatMoney(line.LineSubtotal),
-                            FormatMoney(line.AllocatedCost),
-                            FormatMoney(line.LandedUnitCost),
-                            line.LotNumber ?? "-",
+                            line.UnitPrice?.ToString("0.####") ?? Localized("Cost unavailable", documentLanguage),
+                            line.UnitPrice.HasValue ? FormatMoney(line.LineSubtotal) : Localized("Cost unavailable", documentLanguage),
+                            shipment.Costs.Count > 0 && shipment.Lines.Count > 0 && shipment.Lines.All(item => item.UnitPrice.HasValue) ? FormatMoney(line.AllocatedCost) : Localized("Cost unavailable", documentLanguage),
+                            line.UnitPrice.HasValue && shipment.Costs.Count > 0 && shipment.Lines.Count > 0 && shipment.Lines.All(item => item.UnitPrice.HasValue) ? FormatMoney(line.LandedUnitCost) : Localized("Cost unavailable", documentLanguage),
                             FormatDate(line.ExpiryDate)
                         }).ToList(),
                         "No supply lines were recorded.")
@@ -934,6 +1356,29 @@ public static partial class ReportsEndpoints
             language,
             GetUserDisplayName(currentUser.UserId, userLookup),
             clock.UtcNow);
+        if (!string.IsNullOrWhiteSpace(groupingLevel))
+        {
+            var skuIds = shipment.Lines.Select(line => line.SkuId).Distinct().ToArray();
+            var skuProducts = await catalogDbContext.Skus.AsNoTracking()
+                .Where(sku => skuIds.Contains(sku.Id))
+                .Select(sku => new { sku.Id, sku.ProductId, sku.Product.PiecesPerPack, sku.ColorName, sku.PowerSign, sku.PowerValue, sku.Size })
+                .ToDictionaryAsync(sku => sku.Id, cancellationToken);
+            var details = shipment.Lines.Select((line, index) =>
+            {
+                skuProducts.TryGetValue(line.SkuId, out var sku);
+                var hasCompleteCostData = shipment.Costs.Count > 0 && shipment.Lines.Count > 0 && shipment.Lines.All(item => item.UnitPrice.HasValue);
+                return ToSupplyItemDetail(line, sku?.ProductId, $"{shipment.ShipmentNumber} / line {index + 1}", sku?.ColorName, sku?.PowerSign, sku?.PowerValue, sku?.Size, hasCompleteCostData);
+            }).ToArray();
+            var groupedTable = BuildSupplyItemHierarchyTable(details, selectedGrouping, documentLanguage);
+            var tables = exportFormat == ExportFormat.Excel ? new List<TableSection> { groupedTable } : document.Tables.ToList();
+            var lineTableIndex = tables.FindIndex(value => string.Equals(value.Title, Localized("SKU landed costs", documentLanguage), StringComparison.Ordinal));
+            if (lineTableIndex >= 0) tables[lineTableIndex] = groupedTable;
+            document = document with
+            {
+                Tables = tables,
+                Metadata = document.Metadata with { Landscape = true, RowCount = tables.Sum(value => value.Rows.Count) }
+            };
+        }
         var exportExtension = exportFormat == ExportFormat.Excel ? "xlsx" : "pdf";
         return await CreateDocumentExportAsync(document, exportFormat, $"supply-landed-cost.{exportExtension}", $"download://reports/supply/{id}/landed-cost.{exportExtension}", reportingDbContext, currentUser, clock, documentJobs, httpRequest, cancellationToken);
     }
@@ -977,6 +1422,60 @@ public static partial class ReportsEndpoints
 
         return Results.Ok(new PagedResult<MerchantBalanceReportRow>(rows, request.Page, request.PageSize, total));
     }
+
+    private static async Task<IResult> GetMerchantExpiryRecallReportAsync(
+        MerchantBatchHistoryService historyService,
+        OperationsDbContext operationsDbContext,
+        CatalogDbContext catalogDbContext,
+        CrmDbContext crmDbContext,
+        IOptions<ReportingOptions> reportingOptions,
+        CancellationToken cancellationToken,
+        int page = 1,
+        int pageSize = 50,
+        bool forExport = false)
+    {
+        var recalls = await operationsDbContext.MerchantExpiryRecalls.AsNoTracking().ToListAsync(cancellationToken);
+        var history = await historyService.LoadMerchantHistoryAsync(cancellationToken: cancellationToken);
+        var skuIds = recalls.Select(row => row.SkuId).Concat(history.Select(row => row.SkuId)).Distinct().ToArray();
+        var skus = await catalogDbContext.Skus.AsNoTracking().Include(sku => sku.Product)
+            .Where(sku => skuIds.Contains(sku.Id)).ToDictionaryAsync(sku => sku.Id, cancellationToken);
+        var merchantIds = recalls.Select(row => row.MerchantId).Distinct().ToArray();
+        var merchants = await crmDbContext.Merchants.AsNoTracking().Where(merchant => merchantIds.Contains(merchant.Id) && !merchant.IsDeleted)
+            .ToDictionaryAsync(merchant => merchant.Id, cancellationToken);
+        var historyBySkuExpiry = history.ToDictionary(row => (row.MerchantId, row.SkuId, row.ExpiryDate));
+        var grouped = recalls.Where(row => skus.ContainsKey(row.SkuId) && merchants.ContainsKey(row.MerchantId))
+            .GroupBy(row => (row.MerchantId, ProductId: skus[row.SkuId].ProductId, row.ExpiryDate))
+            .Select(group =>
+            {
+                var members = group.ToArray();
+                var siblingSkuIds = history.Where(row => row.MerchantId == group.Key.MerchantId && row.ExpiryDate == group.Key.ExpiryDate &&
+                        skus.TryGetValue(row.SkuId, out var sku) && sku.ProductId == group.Key.ProductId)
+                    .Select(row => row.SkuId);
+                var skuRows = members.Select(row => row.SkuId).Concat(siblingSkuIds).Distinct().Select(skuId =>
+                {
+                    historyBySkuExpiry.TryGetValue((group.Key.MerchantId, skuId, group.Key.ExpiryDate), out var facts);
+                    return new MerchantExpiryRecallSkuRow(skuId, skus[skuId].SkuCode,
+                        facts?.SoldPhysicalPieces ?? 0, facts?.ReturnedPhysicalPieces ?? 0, facts?.RemainingPhysicalPieces ?? 0,
+                        facts?.HasLegacyUnitUnknown ?? false, facts?.Sources ?? []);
+                }).OrderBy(row => row.SkuCode).ToArray();
+                return new MerchantExpiryRecallReportRow(
+                    group.Key.MerchantId, merchants[group.Key.MerchantId].BusinessName, group.Key.ProductId,
+                    skus[members[0].SkuId].Product.Name, group.Key.ExpiryDate,
+                    skuRows.Sum(row => row.SoldPhysicalPieces), skuRows.Sum(row => row.ReturnedPhysicalPieces),
+                    Math.Max(skuRows.Sum(row => row.SoldPhysicalPieces) - skuRows.Sum(row => row.ReturnedPhysicalPieces), 0),
+                    skuRows.Any(row => row.HasLegacyUnitUnknown), skuRows,
+                    members.Any(row => row.Status == MerchantExpiryRecallService.Active) ? MerchantExpiryRecallService.Active :
+                        members.Any(row => row.Status == MerchantExpiryRecallService.NoStock) ? MerchantExpiryRecallService.NoStock : MerchantExpiryRecallService.Completed,
+                    members.Min(row => row.CreatedAt), members.Max(row => row.UpdatedAt), members.Max(row => row.ResolvedAt),
+                    string.Join("\n", members.Select(row => row.ResolutionNote).Where(note => !string.IsNullOrWhiteSpace(note)).Distinct(StringComparer.Ordinal)),
+                    string.Join("\n", members.Select(row => row.NoStockApprovalNote).Where(note => !string.IsNullOrWhiteSpace(note)).Distinct(StringComparer.Ordinal)));
+            })
+            .OrderBy(row => row.MerchantName).ThenBy(row => row.ProductName).ThenBy(row => row.ExpiryDate)
+            .ToList();
+        var request = NormalizeReportPage(page, pageSize, forExport ? reportingOptions.Value.MaxExportRows + 1 : reportingOptions.Value.MaxPageSize, forExport);
+        var rows = grouped.Skip(request.Skip).Take(request.PageSize).ToArray();
+        return Results.Ok(new PagedResult<MerchantExpiryRecallReportRow>(rows, request.Page, request.PageSize, grouped.Count));
+    }
     private static async Task<IResult> GetMerchantBalancesCsvAsync(
         string? language,
         CrmDbContext crmDbContext,
@@ -1002,10 +1501,12 @@ public static partial class ReportsEndpoints
         Guid id,
         string? language,
         string? format,
+        string? groupingLevel,
         OperationsDbContext operationsDbContext,
         PaymentsDbContext paymentsDbContext,
         CrmDbContext crmDbContext,
         InventoryDbContext inventoryDbContext,
+        CatalogDbContext catalogDbContext,
         IdentityDbContext identityDbContext,
         ReportingDbContext reportingDbContext,
         MerchantAccountService merchantAccountService,
@@ -1016,8 +1517,9 @@ public static partial class ReportsEndpoints
         HttpRequest httpRequest,
         CancellationToken cancellationToken)
     {
-        if (!TryResolveExportFormat(format, [ExportFormat.Pdf], out var exportFormat)) return InvalidExportFormat();
-        if (!ReportingServiceCollectionExtensions.TryParseLanguage(language, out _)) return InvalidDocumentLanguage();
+        if (!TryResolveExportFormat(format, [ExportFormat.Pdf, ExportFormat.Excel], out var exportFormat)) return InvalidExportFormat();
+        if (!ReportingServiceCollectionExtensions.TryParseLanguage(language, out var documentLanguage)) return InvalidDocumentLanguage();
+        if (ValidateItemGrouping(groupingLevel, "operation-bill", out var selectedGrouping) is { } groupingError) return groupingError;
 
         var operation = await operationsDbContext.OperationLogs
             .Include(value => value.OperationLines)
@@ -1070,35 +1572,48 @@ public static partial class ReportsEndpoints
         var totalQty = operation.OperationLines.Sum(line => line.Quantity);
         var totalValue = operation.OperationLines.Sum(line => line.LineTotal);
         var isSale = operation.OperationType is WholesaleSale or RetailSale;
-        var isMerchantAccountSale = isSale && merchant is not null && operation.ClientId.HasValue;
+        var isMerchantAccountSale = isSale && operation.ClientId.HasValue && (merchant is not null || string.Equals(operation.PaymentMethod, "MerchantAccount", StringComparison.OrdinalIgnoreCase));
         var isReturn = operation.OperationType == Return;
         var isChangeOperation = string.Equals(operation.OperationType, Change, StringComparison.OrdinalIgnoreCase);
         var onlineCodCharge = operation.OperationType == RetailSale && operation.SalesChannel is ("Online" or "Shopify") ? operation.CodCharge : 0m;
         var onlineDeliveryFee = operation.OperationType == RetailSale && operation.SalesChannel is ("Online" or "Shopify") ? operation.DeliveryFee : 0m;
         var returnLineIds = isReturn ? operation.OperationLines.Select(line => line.Id).ToArray() : [];
+        var operationSkuIds = operation.OperationLines.Select(line => line.SkuId).Distinct().ToArray();
+        var skuProducts = await catalogDbContext.Skus.AsNoTracking()
+            .Where(sku => operationSkuIds.Contains(sku.Id))
+            .Select(sku => new { sku.Id, sku.ProductId })
+            .ToDictionaryAsync(sku => sku.Id, cancellationToken);
         var returnSourceTrace = returnLineIds.Length == 0
             ? new Dictionary<Guid, string>()
-            : (await operationsDbContext.OperationLineSourceAllocations.AsNoTracking()
-                .Where(value => returnLineIds.Contains(value.TargetOperationLineId))
-                .Select(value => new { value.TargetOperationLineId, value.Quantity, value.LotNumber, value.ExpiryDate })
+            : (await (from allocation in operationsDbContext.OperationLineSourceAllocations.AsNoTracking()
+                      join sourceLine in operationsDbContext.OperationLines.AsNoTracking() on allocation.SourceOperationLineId equals sourceLine.Id
+                      where returnLineIds.Contains(allocation.TargetOperationLineId)
+                      select new { allocation.TargetOperationLineId, allocation.Quantity, allocation.EntryMode, SourcePiecesPerPack = sourceLine.PiecesPerPackSnapshot, allocation.ExpiryDate })
                 .ToListAsync(cancellationToken))
                 .GroupBy(value => value.TargetOperationLineId)
                 .ToDictionary(group => group.Key, group => string.Join(", ", group.Select(value =>
-                    $"{value.Quantity} × {(string.IsNullOrWhiteSpace(value.LotNumber) ? "batch" : value.LotNumber)}{(value.ExpiryDate.HasValue ? $" ({value.ExpiryDate:dd/MM/yyyy})" : string.Empty)}")));
+                {
+                    var quantity = value.EntryMode == "Pieces"
+                        ? $"{value.Quantity} {Localized("pieces", documentLanguage)}"
+                        : value.SourcePiecesPerPack is > 0
+                            ? $"{value.Quantity} {Localized("packs", documentLanguage)} / {value.Quantity * value.SourcePiecesPerPack.Value} {Localized("pieces", documentLanguage)}"
+                            : $"{value.Quantity} {Localized("packs", documentLanguage)}";
+                    return $"{quantity}{(value.ExpiryDate.HasValue ? $" ({value.ExpiryDate:dd/MM/yyyy})" : string.Empty)}";
+                })));
         var lineHeaders = isReturn
-            ? new[] { "SKU", "Product", "Original allocation → received batch", "Qty", "Disposition", "Normal qty/value", "Exception qty/value" }
+            ? new[] { "SKU", "Product", "Original allocation and expiry", "Qty", "Disposition", "Normal qty/value", "Exception qty/value" }
             : isSale
                 ? new[] { "SKU", "Product", "Qty", "Bonus", "Pricing mode", "Unit price", "Total" }
                 : isChangeOperation
             ? new[] { "SKU", "Product", "Side", "Qty", "Bonus", "Unit price", "Total" }
             : ["SKU", "Product", "Qty", "Bonus", "Unit price", "Total"];
-        var lineRows = operation.OperationLines
-            .OrderBy(value => value.ProductNameSnapshot)
+        var sortedLines = await OperationLineOrdering.SortAsync(operation.OperationLines, catalogDbContext, cancellationToken);
+        var lineRows = sortedLines
             .Select(line => (IReadOnlyList<string>)(isReturn
                 ? [
                     line.SkuCodeSnapshot,
                     line.ProductNameSnapshot,
-                    $"{returnSourceTrace.GetValueOrDefault(line.Id, "Unmatched / exception")} → {(string.IsNullOrWhiteSpace(line.LotNumber) ? "batch unspecified" : line.LotNumber)}",
+                    returnSourceTrace.GetValueOrDefault(line.Id, "Unmatched / exception"),
                     line.Quantity.ToString(),
                     line.ReturnDisposition ?? "Sellable",
                     $"{line.NormalQuantity} / {FormatMoney(line.NormalValue)}",
@@ -1239,7 +1754,102 @@ public static partial class ReportsEndpoints
             language,
             GetUserDisplayName(currentUser.UserId, userLookup),
             clock.UtcNow);
-        return await CreateDocumentExportAsync(document, exportFormat, "operation-bill.pdf", $"download://reports/operations/{id}/bill.pdf", reportingDbContext, currentUser, clock, documentJobs, httpRequest, cancellationToken);
+        if (!string.IsNullOrWhiteSpace(groupingLevel))
+        {
+            var itemDetails = sortedLines.Select(line => ToReportItemDetail(operation, line, currentUser.Role,
+                skuProducts.GetValueOrDefault(line.SkuId)?.ProductId)).ToArray();
+            var table = BuildOperationBillItemTable(sortedLines, itemDetails, selectedGrouping, documentLanguage, operation.OperationType, returnSourceTrace);
+            var tables = exportFormat == ExportFormat.Excel ? new List<TableSection> { table } : document.Tables.ToList();
+            var lineTableIndex = tables.FindIndex(value => string.Equals(value.Title, Localized("Operation lines", document.Metadata.Language), StringComparison.Ordinal));
+            if (lineTableIndex >= 0) tables[lineTableIndex] = table;
+            document = document with
+            {
+                Tables = tables,
+                Metadata = document.Metadata with { Landscape = true, RowCount = tables.Sum(value => value.Rows.Count) }
+            };
+        }
+        var documentExtension = exportFormat == ExportFormat.Excel ? "xlsx" : "pdf";
+        return await CreateDocumentExportAsync(document, exportFormat, $"operation-bill.{documentExtension}", $"download://reports/operations/{id}/bill.{documentExtension}", reportingDbContext, currentUser, clock, documentJobs, httpRequest, cancellationToken);
+    }
+
+    private static TableSection BuildOperationBillItemTable(
+        IReadOnlyList<OperationLine> lines,
+        IReadOnlyList<ReportItemDetail> details,
+        ReportItemGroupingLevel level,
+        DocumentLanguage language,
+        string operationType,
+        IReadOnlyDictionary<Guid, string> returnSourceTrace)
+    {
+        var groups = ReportItemHierarchy.Group(details, level);
+        var isReturn = string.Equals(operationType, Return, StringComparison.OrdinalIgnoreCase);
+        var isChange = string.Equals(operationType, Change, StringComparison.OrdinalIgnoreCase);
+        var columns = new List<TableColumn>
+        {
+            Column("Product"), Column("SKU", ColumnDataType.Code), Column("Variant"),
+            Column("Expiry"), Column("Quantity", ColumnDataType.Integer), Column("Bonus", ColumnDataType.Integer)
+        };
+        if (isReturn) columns.AddRange([Column("Original allocation / expiry"), Column("Disposition"), Column("Normal qty/value"), Column("Exception qty/value")]);
+        else if (isChange) columns.AddRange([Column("Side"), Column("Unit price", ColumnDataType.Money), Column("Amount", ColumnDataType.Money)]);
+        else columns.AddRange([Column("Pricing mode"), Column("Unit price", ColumnDataType.Money), Column("Amount", ColumnDataType.Money)]);
+        var rows = new List<TableRow>();
+        foreach (var group in groups.GroupBy(group => new
+        {
+            group.ProductId,
+            group.SkuId,
+            group.LotNumber,
+            group.ExpiryDate,
+            group.IsBatchUnknown,
+            group.IsQuarantined
+        }).Select(group => group.First()))
+        {
+            var matching = details.Select((detail, index) => (detail, line: lines[index]))
+                .Where(pair => pair.detail.ProductId == group.ProductId &&
+                    (level is not (ReportItemGroupingLevel.Sku or ReportItemGroupingLevel.SkuBatch) || pair.detail.SkuId == group.SkuId) &&
+                    (level is not (ReportItemGroupingLevel.ProductBatch or ReportItemGroupingLevel.SkuBatch) ||
+                        (pair.detail.LotNumber == group.LotNumber && pair.detail.ExpiryDate == group.ExpiryDate && pair.detail.IsBatchUnknown == group.IsBatchUnknown)) &&
+                    (level is not (ReportItemGroupingLevel.ProductBatch or ReportItemGroupingLevel.SkuBatch) || pair.detail.IsQuarantined == group.IsQuarantined)).ToArray();
+            var matchingSets = isChange
+                ? matching.GroupBy(pair => pair.line.Section, StringComparer.OrdinalIgnoreCase).Select(section => section.ToArray()).ToArray()
+                : new[] { matching };
+            foreach (var matchingSet in matchingSets)
+            {
+                var prices = matchingSet.Select(pair => pair.line.UnitPrice).Distinct().ToArray();
+                var pricingModes = matchingSet.Select(pair => pair.line.PricingMode ?? pair.line.LineType ?? "Full price").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var quantity = matchingSet.Sum(pair => pair.line.Quantity);
+                var bonus = matchingSet.Sum(pair => pair.line.BonusQuantity);
+                var amount = matchingSet.Sum(pair => pair.line.LineTotal);
+                var cells = new List<DocumentCell>
+            {
+                Text(group.ProductName), group.SkuCode is null ? Text(string.Empty) : new DocumentCell.Code(group.SkuCode), Text(group.Variant),
+                Text(group.ExpiryDate?.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture) ?? string.Empty),
+                new DocumentCell.Integer(quantity), new DocumentCell.Integer(bonus)
+            };
+                if (isReturn)
+                {
+                    var sources = matchingSet.Select(pair => returnSourceTrace.GetValueOrDefault(pair.line.Id, "Unmatched / exception")).Distinct(StringComparer.Ordinal).ToArray();
+                    var dispositions = matchingSet.Select(pair => pair.line.ReturnDisposition ?? "Sellable").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    cells.Add(Text(string.Join("; ", sources)));
+                    cells.Add(Text(dispositions.Length == 1 ? Localized(dispositions[0], language) : Localized("Varies", language)));
+                    cells.Add(Text($"{matchingSet.Sum(pair => pair.line.NormalQuantity)} / {FormatMoney(matchingSet.Sum(pair => pair.line.NormalValue))}"));
+                    cells.Add(Text($"{matchingSet.Sum(pair => pair.line.ExceptionQuantity)} / {FormatMoney(matchingSet.Sum(pair => pair.line.ExceptionValue))}"));
+                }
+                else if (isChange)
+                {
+                    var sides = matchingSet.Select(pair => FormatOperationLineSection(pair.line.Section)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    cells.Add(Text(sides.Length == 1 ? Localized(sides[0], language) : Localized("Varies", language)));
+                    cells.Add(prices.Length == 1 ? new DocumentCell.Money(prices[0]) : Text(Localized("Varies", language)));
+                    cells.Add(new DocumentCell.Money(amount));
+                }
+                else
+                {
+                    cells.Add(Text(pricingModes.Length == 1 ? Localized(pricingModes[0], language) : Localized("Varies", language)));
+                    cells.Add(prices.Length == 1 ? new DocumentCell.Money(prices[0]) : Text(Localized("Varies", language)));
+                    cells.Add(new DocumentCell.Money(amount));
+                }
+                rows.Add(new TableRow(cells));
+            }
+        }
+        return new TableSection(Localized("Operation lines", language), columns.Select(column => column with { Header = Localized(column.Header, language) }).ToArray(), rows, Localized("No operation lines were recorded.", language));
     }
 
     private static async Task<IResult> GetPaymentReceiptPdfAsync(
@@ -1267,7 +1877,7 @@ public static partial class ReportsEndpoints
             .FirstOrDefaultAsync(value => value.Id == id && !value.IsDeleted, cancellationToken);
         if (log is null)
         {
-            return Results.NotFound();
+            return await BuildNonMainPaymentReceiptPdfAsync(id, language, exportFormat, paymentsDbContext, operationsDbContext, crmDbContext, identityDbContext, reportingDbContext, currentUser, clock, documentJobs, httpRequest, cancellationToken);
         }
 
         var operation = await operationsDbContext.OperationLogs
@@ -1298,7 +1908,7 @@ public static partial class ReportsEndpoints
 
         var summary = new List<PdfFact>
         {
-            new("Receipt no.", DocumentRecordCodes.Create("PAY", log.Id)),
+            new("Receipt no.", log.Reference),
             new("Date", FormatDateTime(log.LastModifiedAt)),
             new("Merchant", merchant?.BusinessName ?? operation?.ClientName ?? "Anonymous buyer"),
             new("Method", DescribePaymentMethod(log.PaymentMethod)),
@@ -1313,15 +1923,19 @@ public static partial class ReportsEndpoints
             .OrderBy(value => value.DraftedAt)
             .Select(sub => (IReadOnlyList<string>)new[]
             {
+                sub.Reference,
                 FormatDate(sub.DateReceived),
                 DescribePaymentMethod(sub.PaymentMethod),
+                PaymentReferenceService.FormatExternalTransactionReference(sub.PaymentMethod ?? log.PaymentMethod, sub.TransactionReference) ?? "-",
                 FormatMoney(sub.Amount),
                 sub.SubLogStatus
             })
             .Concat(cashRecords.Select(record => (IReadOnlyList<string>)new[]
             {
+                record.Reference,
                 FormatDateTime(record.PaymentDate),
                 record.PaymentType,
+                PaymentReferenceService.FormatExternalTransactionReference(record.SubType, record.TransactionReference) ?? "-",
                 FormatMoney(record.Amount),
                 record.Status
             }))
@@ -1360,7 +1974,7 @@ public static partial class ReportsEndpoints
                 [
                     new PdfTableSection(
                         "Payments",
-                        ["Date", "Method", "Amount", "Status"],
+                        ["Reference", "Date", "Method", "External reference", "Amount", "Status"],
                         paymentRows,
                         "No payment entries were recorded.")
                 ],
@@ -1371,7 +1985,7 @@ public static partial class ReportsEndpoints
         var document = BuildEnterpriseDocument(
             isCashReceipt ? "Cash collection receipt" : "Payment receipt",
             isCashReceipt ? "Cash collection and accountant approval detail" : "Financial collection and review detail",
-            DocumentRecordCodes.Create(isCashReceipt ? "CASH" : "PAY", log.Id),
+            log.Reference,
             summary,
             sections,
             language,
@@ -1380,6 +1994,242 @@ public static partial class ReportsEndpoints
         var documentName = isCashReceipt ? "cash-receipt.pdf" : "payment-receipt.pdf";
         var documentPath = isCashReceipt ? $"download://reports/payments/{id}/cash-receipt.pdf" : $"download://reports/payments/{id}/receipt.pdf";
         return await CreateDocumentExportAsync(document, exportFormat, documentName, documentPath, reportingDbContext, currentUser, clock, documentJobs, httpRequest, cancellationToken);
+    }
+
+    private static async Task<IResult> BuildNonMainPaymentReceiptPdfAsync(
+        Guid id,
+        string? language,
+        ExportFormat exportFormat,
+        PaymentsDbContext paymentsDbContext,
+        OperationsDbContext operationsDbContext,
+        CrmDbContext crmDbContext,
+        IdentityDbContext identityDbContext,
+        ReportingDbContext reportingDbContext,
+        ICurrentUser currentUser,
+        IClock clock,
+        DocumentExportJobService documentJobs,
+        HttpRequest httpRequest,
+        CancellationToken cancellationToken)
+    {
+        var draft = await paymentsDbContext.MerchantAccountCollectionDrafts
+            .Include(value => value.Account)
+            .FirstOrDefaultAsync(value => value.Id == id, cancellationToken);
+        if (draft is not null)
+        {
+            var merchant = await crmDbContext.Merchants.AsNoTracking()
+                .FirstOrDefaultAsync(value => value.Id == draft.Account.MerchantId && !value.IsDeleted, cancellationToken);
+            var operation = draft.SourceOperationId is { } opId
+                ? await operationsDbContext.OperationLogs.AsNoTracking().FirstOrDefaultAsync(value => value.Id == opId && !value.IsDeleted, cancellationToken)
+                : null;
+            var actorIds = new[] { draft.DraftedBy, draft.ConfirmedBy ?? Guid.Empty, currentUser.UserId ?? Guid.Empty }
+                .Where(value => value != Guid.Empty).Distinct().ToArray();
+            var users = actorIds.Length == 0 ? new Dictionary<Guid, User>() : await identityDbContext.Users.AsNoTracking()
+                .Where(value => actorIds.Contains(value.Id)).ToDictionaryAsync(value => value.Id, cancellationToken);
+            var externalRef = PaymentReferenceService.FormatExternalTransactionReference(draft.PaymentMethod, draft.TransactionReference);
+            var isCash = string.Equals(draft.PaymentMethod, "CashHandToHand", StringComparison.OrdinalIgnoreCase);
+            var summary = new List<PdfFact>
+            {
+                new("Receipt no.", draft.Reference),
+                new("Date", FormatDateTime(draft.ConfirmedAt ?? draft.DraftedAt)),
+                new("Merchant", merchant?.BusinessName ?? "-"),
+                new("Method", DescribePaymentMethod(draft.PaymentMethod)),
+                new("Total paid", FormatMoney(draft.Amount)),
+                new("Status", draft.Status),
+                new("External reference", externalRef ?? "-")
+            };
+            var sections = new List<PdfSection>
+            {
+                new("Merchant", [
+                    new PdfFact("Merchant / buyer", merchant?.BusinessName ?? "-"),
+                    new PdfFact("Contact person", merchant?.ContactPersonName ?? "-"),
+                    new PdfFact("Phone", merchant is null ? "-" : JoinValues(merchant.PhoneNumbers))
+                ]),
+                new("Operation", [
+                    new PdfFact("Operation", operation?.OperationNumber ?? "-"),
+                    new PdfFact("External reference", externalRef ?? "-"),
+                    new PdfFact("Drafted by", GetUserDisplayName(draft.DraftedBy, users)),
+                    new PdfFact("Confirmed by", draft.ConfirmedBy.HasValue ? GetUserDisplayName(draft.ConfirmedBy, users) : "-")
+                ], Note: draft.Notes is null ? null : $"Notes: {draft.Notes}")
+            };
+            if (!string.IsNullOrWhiteSpace(draft.ApprovalFifoEffectJson))
+            {
+                var approvedEffect = JsonSerializer.Deserialize<List<MerchantAllocationPreview>>(draft.ApprovalFifoEffectJson) ?? [];
+                var saleIds = approvedEffect.Where(value => value.OperationId.HasValue)
+                    .Select(value => value.OperationId!.Value).Distinct().ToArray();
+                var saleNumbers = await operationsDbContext.OperationLogs.AsNoTracking()
+                    .Where(value => saleIds.Contains(value.Id))
+                    .ToDictionaryAsync(value => value.Id, value => value.OperationNumber, cancellationToken);
+                var effectFacts = approvedEffect.Select(value => new PdfFact(
+                    value.Kind == "AccountOnlyDue" ? "Other account due" : value.OperationId.HasValue
+                        ? saleNumbers.GetValueOrDefault(value.OperationId.Value) ?? value.OperationId.Value.ToString()
+                        : "Opening receivable",
+                    FormatMoney(value.Amount))).ToList();
+                var applied = approvedEffect.Sum(value => value.Amount);
+                if (draft.Amount > applied)
+                    effectFacts.Add(new PdfFact("Excess account credit", FormatMoney(draft.Amount - applied)));
+                sections.Add(new PdfSection("Account allocation at approval", effectFacts));
+            }
+            var doc = BuildEnterpriseDocument(
+                isCash ? "Cash collection receipt" : "Collection receipt",
+                isCash ? "Cash collection and accountant approval detail" : "Collection and allocation detail",
+                draft.Reference,
+                summary,
+                sections,
+                language,
+                GetUserDisplayName(currentUser.UserId, users),
+                clock.UtcNow);
+            var name = isCash ? "cash-receipt.pdf" : "payment-receipt.pdf";
+            return await CreateDocumentExportAsync(doc, exportFormat, name, $"download://reports/payments/{id}/{name}", reportingDbContext, currentUser, clock, documentJobs, httpRequest, cancellationToken);
+        }
+
+        var sub = await paymentsDbContext.InstallmentSubLogs
+            .Include(value => value.MainLog)
+            .FirstOrDefaultAsync(value => value.Id == id && !value.MainLog.IsDeleted, cancellationToken);
+        if (sub is not null)
+        {
+            var operation = await operationsDbContext.OperationLogs.AsNoTracking()
+                .FirstOrDefaultAsync(value => value.Id == sub.MainLog.OperationId && !value.IsDeleted, cancellationToken);
+            var merchant = sub.MainLog.MerchantId.HasValue
+                ? await crmDbContext.Merchants.AsNoTracking().FirstOrDefaultAsync(value => value.Id == sub.MainLog.MerchantId.Value && !value.IsDeleted, cancellationToken)
+                : null;
+            var actorIds = new[] { sub.DraftedBy, sub.ConfirmedBy ?? Guid.Empty, currentUser.UserId ?? Guid.Empty }
+                .Where(value => value != Guid.Empty).Distinct().ToArray();
+            var users = actorIds.Length == 0 ? new Dictionary<Guid, User>() : await identityDbContext.Users.AsNoTracking()
+                .Where(value => actorIds.Contains(value.Id)).ToDictionaryAsync(value => value.Id, cancellationToken);
+            var method = sub.PaymentMethod ?? sub.MainLog.PaymentMethod;
+            var externalRef = PaymentReferenceService.FormatExternalTransactionReference(method, sub.TransactionReference);
+            var isCash = string.Equals(method, "CashHandToHand", StringComparison.OrdinalIgnoreCase);
+            var summary = new List<PdfFact>
+            {
+                new("Receipt no.", sub.Reference),
+                new("Payment reference", sub.MainLog.Reference),
+                new("Date", FormatDate(sub.DateReceived)),
+                new("Method", DescribePaymentMethod(method)),
+                new("Status", sub.SubLogStatus),
+                new("Amount", FormatMoney(sub.Amount)),
+                new("External reference", externalRef ?? "-")
+            };
+            var sections = new List<PdfSection>
+            {
+                new("Merchant", [
+                    new PdfFact("Merchant / buyer", merchant?.BusinessName ?? operation?.ClientName ?? "Anonymous buyer"),
+                    new PdfFact("Operation", operation?.OperationNumber ?? "Unavailable"),
+                    new PdfFact("Payment reference", sub.MainLog.Reference),
+                    new PdfFact("External reference", externalRef ?? "-")
+                ], Note: sub.Notes is null ? null : $"Notes: {sub.Notes}")
+            };
+            var doc = BuildEnterpriseDocument(
+                isCash ? "Cash collection receipt" : "Payment receipt",
+                isCash ? "Cash collection and accountant approval detail" : "Financial collection and review detail",
+                sub.Reference,
+                summary,
+                sections,
+                language,
+                GetUserDisplayName(currentUser.UserId, users),
+                clock.UtcNow);
+            var name = isCash ? "cash-receipt.pdf" : "payment-receipt.pdf";
+            return await CreateDocumentExportAsync(doc, exportFormat, name, $"download://reports/payments/{id}/{name}", reportingDbContext, currentUser, clock, documentJobs, httpRequest, cancellationToken);
+        }
+
+        var cash = await paymentsDbContext.CashRecords
+            .FirstOrDefaultAsync(value => value.Id == id, cancellationToken);
+        if (cash is not null)
+        {
+            var operation = cash.OperationId is { } opId
+                ? await operationsDbContext.OperationLogs.AsNoTracking().FirstOrDefaultAsync(value => value.Id == opId && !value.IsDeleted, cancellationToken)
+                : null;
+            var effectiveMerchantId = cash.MerchantId ?? operation?.ClientId;
+            var merchant = effectiveMerchantId is { } mId
+                ? await crmDbContext.Merchants.AsNoTracking().FirstOrDefaultAsync(value => value.Id == mId && !value.IsDeleted, cancellationToken)
+                : null;
+            var actorIds = new[] { cash.CreatedBy, cash.ConfirmedBy ?? Guid.Empty, currentUser.UserId ?? Guid.Empty }
+                .Where(value => value != Guid.Empty).Distinct().ToArray();
+            var users = actorIds.Length == 0 ? new Dictionary<Guid, User>() : await identityDbContext.Users.AsNoTracking()
+                .Where(value => actorIds.Contains(value.Id)).ToDictionaryAsync(value => value.Id, cancellationToken);
+            var isRefund = string.Equals(cash.PaymentType, "CashRefund", StringComparison.OrdinalIgnoreCase);
+            var externalRef = PaymentReferenceService.FormatExternalTransactionReference(cash.SubType, cash.TransactionReference);
+            var summary = new List<PdfFact>
+            {
+                new("Receipt no.", cash.Reference),
+                new("Date", FormatDateTime(cash.PaymentDate)),
+                new("Merchant", merchant?.BusinessName ?? operation?.ClientName ?? "Anonymous buyer"),
+                new("Method", DescribePaymentMethod(cash.SubType ?? cash.PaymentType)),
+                new("Status", cash.Status),
+                new("Amount", FormatMoney(cash.Amount)),
+                new("External reference", externalRef ?? "-")
+            };
+            var sections = new List<PdfSection>
+            {
+                new("Operation", [
+                    new PdfFact("Operation", operation?.OperationNumber ?? "-"),
+                    new PdfFact("Type", DescribeCashRecordType(cash.PaymentType)),
+                    new PdfFact("External reference", externalRef ?? "-"),
+                    new PdfFact("Created by", GetUserDisplayName(cash.CreatedBy, users)),
+                    new PdfFact("Confirmed by", cash.ConfirmedBy.HasValue ? GetUserDisplayName(cash.ConfirmedBy, users) : "-")
+                ], Note: cash.Notes is null ? null : $"Notes: {cash.Notes}")
+            };
+            var doc = BuildEnterpriseDocument(
+                isRefund ? "Refund receipt" : "Cash collection receipt",
+                isRefund ? "Refund payout and settlement detail" : "Cash collection and accountant approval detail",
+                cash.Reference,
+                summary,
+                sections,
+                language,
+                GetUserDisplayName(currentUser.UserId, users),
+                clock.UtcNow);
+            var name = isRefund ? "refund-receipt.pdf" : "cash-receipt.pdf";
+            return await CreateDocumentExportAsync(doc, exportFormat, name, $"download://reports/payments/{id}/{name}", reportingDbContext, currentUser, clock, documentJobs, httpRequest, cancellationToken);
+        }
+
+        var adjustment = await paymentsDbContext.FinancialAdjustments
+            .FirstOrDefaultAsync(value => value.Id == id, cancellationToken);
+        if (adjustment is not null)
+        {
+            var merchant = await crmDbContext.Merchants.AsNoTracking()
+                .FirstOrDefaultAsync(value => value.Id == adjustment.MerchantId && !value.IsDeleted, cancellationToken);
+            var operation = adjustment.OperationId is { } opId
+                ? await operationsDbContext.OperationLogs.AsNoTracking().FirstOrDefaultAsync(value => value.Id == opId && !value.IsDeleted, cancellationToken)
+                : null;
+            var actorIds = new[] { adjustment.CreatedBy, adjustment.ReviewedBy ?? Guid.Empty, currentUser.UserId ?? Guid.Empty }
+                .Where(value => value != Guid.Empty).Distinct().ToArray();
+            var users = actorIds.Length == 0 ? new Dictionary<Guid, User>() : await identityDbContext.Users.AsNoTracking()
+                .Where(value => actorIds.Contains(value.Id)).ToDictionaryAsync(value => value.Id, cancellationToken);
+            var isRefund = string.Equals(adjustment.AdjustmentType, "CashRefund", StringComparison.OrdinalIgnoreCase);
+            var externalRef = PaymentReferenceService.FormatExternalTransactionReference(adjustment.RefundPaymentMethod, adjustment.RefundTransactionReference);
+            var summary = new List<PdfFact>
+            {
+                new("Receipt no.", adjustment.Reference),
+                new("Date", FormatDateTime(adjustment.CreatedAt)),
+                new("Merchant", merchant?.BusinessName ?? "-"),
+                new("Type", adjustment.AdjustmentType),
+                new("Status", adjustment.Status),
+                new("Amount", FormatMoney(adjustment.Amount)),
+                new("External reference", externalRef ?? "-")
+            };
+            var sections = new List<PdfSection>
+            {
+                new("Operation", [
+                    new PdfFact("Operation", operation?.OperationNumber ?? "-"),
+                    new PdfFact("Method", DescribePaymentMethod(adjustment.RefundPaymentMethod)),
+                    new PdfFact("External reference", externalRef ?? "-"),
+                    new PdfFact("Created by", GetUserDisplayName(adjustment.CreatedBy, users)),
+                    new PdfFact("Reviewed by", adjustment.ReviewedBy.HasValue ? GetUserDisplayName(adjustment.ReviewedBy, users) : "-")
+                ], Note: adjustment.Notes is null ? null : $"Notes: {adjustment.Notes}")
+            };
+            var doc = BuildEnterpriseDocument(
+                isRefund ? "Refund receipt" : "Adjustment voucher",
+                isRefund ? "Refund payout and settlement detail" : "Financial adjustment detail",
+                adjustment.Reference,
+                summary,
+                sections,
+                language,
+                GetUserDisplayName(currentUser.UserId, users),
+                clock.UtcNow);
+            var name = isRefund ? "refund-receipt.pdf" : "adjustment-voucher.pdf";
+            return await CreateDocumentExportAsync(doc, exportFormat, name, $"download://reports/payments/{id}/{name}", reportingDbContext, currentUser, clock, documentJobs, httpRequest, cancellationToken);
+        }
+
+        return Results.NotFound();
     }
 
     private static async Task<IResult> GetMerchantStatementPdfAsync(
@@ -1434,6 +2284,13 @@ public static partial class ReportsEndpoints
                 (!to.HasValue || value.CreatedAt < to.Value.Date.AddDays(1)))
             .OrderByDescending(value => value.CreatedAt)
             .ToListAsync(cancellationToken);
+        var collectionDrafts = await paymentsDbContext.MerchantAccountCollectionDrafts.AsNoTracking()
+            .Include(value => value.Account)
+            .Where(value => value.Account.MerchantId == merchantId &&
+                (!from.HasValue || (value.ConfirmedAt ?? value.DraftedAt) >= from.Value.Date) &&
+                (!to.HasValue || (value.ConfirmedAt ?? value.DraftedAt) < to.Value.Date.AddDays(1)))
+            .OrderByDescending(value => value.ConfirmedAt ?? value.DraftedAt)
+            .ToListAsync(cancellationToken);
         var paymentLogs = await paymentsDbContext.MainPaymentLogs
             .Include(value => value.InstallmentSubLogs)
             .Where(value => !value.IsDeleted &&
@@ -1470,7 +2327,9 @@ public static partial class ReportsEndpoints
             log => log.Id,
             log => PaymentBalanceCalculator.Calculate(log, adjustmentsByLog.GetValueOrDefault(log.Id, []), cashByOperation.GetValueOrDefault(log.OperationId, [])));
         var userLookup = await LoadUserLookupAsync(identityDbContext, operations, paymentLogs, cashRecords, adjustments, notes, cancellationToken);
-        var entryActorIds = statement.Select(value => value.PostedBy).Where(value => value != Guid.Empty && !userLookup.ContainsKey(value)).Distinct().ToArray();
+        var entryActorIds = statement.Select(value => value.PostedBy)
+            .Concat(collectionDrafts.SelectMany(value => new[] { value.DraftedBy, value.ConfirmedBy ?? Guid.Empty }))
+            .Where(value => value != Guid.Empty && !userLookup.ContainsKey(value)).Distinct().ToArray();
         if (entryActorIds.Length > 0)
         {
             foreach (var user in await identityDbContext.Users.Where(value => entryActorIds.Contains(value.Id)).ToListAsync(cancellationToken))
@@ -1478,6 +2337,12 @@ public static partial class ReportsEndpoints
                 userLookup[user.Id] = user;
             }
         }
+
+        var statementRefLookup = await PaymentReferenceService.GetReferencesByRecordIdsAsync(
+            paymentsDbContext,
+            statement.Select(value => value.SourceId)
+                .Concat(statement.Where(value => value.PaymentId.HasValue).Select(value => value.PaymentId!.Value)),
+            cancellationToken);
 
         // The statement table is the authoritative period ledger. Every summary
         // value is derived from these same posted rows so the visible
@@ -1535,7 +2400,7 @@ public static partial class ReportsEndpoints
                 [
                     new PdfTableSection(
                         "Confirmed account activity",
-                        ["When", "What happened", "Related record", "How", "Added", "Reduced", "Balance", "Recorded by"],
+                        ["When", "What happened", "Related record", "How", "External reference", "Added", "Reduced", "Balance", "Recorded by"],
                         statement.Select(entry =>
                         {
                             var references = new List<string>(2);
@@ -1544,7 +2409,14 @@ public static partial class ReportsEndpoints
                                 var operationNumber = operations.FirstOrDefault(operation => operation.Id == operationId)?.OperationNumber;
                                 if (!string.IsNullOrWhiteSpace(operationNumber)) references.Add(operationNumber);
                             }
-                            if (entry.PaymentId is { } paymentId) references.Add(DocumentRecordCodes.Create("PAY", paymentId));
+                            if (statementRefLookup.TryGetValue(entry.SourceId, out var sourceCanonicalRef))
+                            {
+                                references.Add(sourceCanonicalRef);
+                            }
+                            else if (entry.PaymentId is { } paymentId && statementRefLookup.TryGetValue(paymentId, out var paymentReference))
+                            {
+                                references.Add(paymentReference);
+                            }
 
                             return (IReadOnlyList<string>)new[]
                             {
@@ -1552,6 +2424,7 @@ public static partial class ReportsEndpoints
                                 DescribeMerchantAccountEntry(entry.EntryType),
                                 references.Count > 0 ? string.Join(" · ", references) : entry.EntryType == "Collection" ? "Account collection" : "Related account activity",
                                 DescribePaymentMethod(entry.PaymentMethod),
+                                PaymentReferenceService.FormatExternalTransactionReference(entry.PaymentMethod, entry.TransactionReference) ?? "-",
                                 FormatMoney(entry.DebitAmount),
                                 FormatMoney(entry.CreditAmount),
                                 FormatMoney(entry.RunningBalance),
@@ -1585,54 +2458,47 @@ public static partial class ReportsEndpoints
                 Tables:
                 [
                     new PdfTableSection(
-                        "Payment logs",
-                        ["Payment log", "Operation", "Method", "Status", "Total", "Paid", "Remaining", "Initialized by"],
-                        paymentLogs.Select(log => (IReadOnlyList<string>)new[]
+                        "Collections",
+                        ["Collection", "Date", "Source operation", "Method", "External reference", "Status", "Amount", "Recorded by"],
+                        collectionDrafts.Select(draft => (IReadOnlyList<string>)new[]
                         {
-                            DocumentRecordCodes.Create("PAY", log.Id),
-                            operations.FirstOrDefault(operation => operation.Id == log.OperationId)?.OperationNumber ?? "Unavailable",
-                            DescribePaymentMethod(log.PaymentMethod),
-                            log.Status,
-                            FormatMoney(log.TotalAmount),
-                            FormatMoney(paymentBalances[log.Id].ConfirmedCollections),
-                            FormatMoney(paymentBalances[log.Id].RemainingAmount),
-                            GetUserDisplayName(log.InitializedBy, userLookup)
+                            draft.Reference,
+                            FormatDateTime(draft.ConfirmedAt ?? draft.DraftedAt),
+                            draft.SourceOperationId.HasValue
+                                ? (operations.FirstOrDefault(operation => operation.Id == draft.SourceOperationId.Value)?.OperationNumber ?? "Merchant account")
+                                : "Merchant account",
+                            DescribePaymentMethod(draft.PaymentMethod),
+                            PaymentReferenceService.FormatExternalTransactionReference(draft.PaymentMethod, draft.TransactionReference) ?? "-",
+                            draft.Status,
+                            FormatMoney(draft.Amount),
+                            GetUserDisplayName(draft.ConfirmedBy ?? draft.DraftedBy, userLookup)
                         }).ToList(),
-                        "No payment logs were recorded."),
-                    new PdfTableSection(
-                        "Cash records",
-                        ["Date", "Operation", "Type", "Amount", "Created by", "Notes"],
-                        cashRecords.Select(record => (IReadOnlyList<string>)new[]
-                        {
-                            FormatDateTime(record.PaymentDate),
-                            operations.FirstOrDefault(operation => operation.Id == record.OperationId)?.OperationNumber ?? (record.OperationId.HasValue ? "Unavailable" : "Merchant account"),
-                            DescribeCashRecordType(record.PaymentType),
-                            FormatMoney(record.Amount),
-                            GetUserDisplayName(record.CreatedBy, userLookup),
-                            record.Notes ?? "-"
-                        }).ToList(),
-                        "No cash records were recorded."),
-                    new PdfTableSection(
+                        "No collections were recorded."),
+                    new(
                         "Refund payouts",
-                        ["Date", "Operation", "Method", "Amount", "Created by", "Notes"],
+                        ["Reference", "Date", "Operation", "Method", "External reference", "Amount", "Created by", "Notes"],
                         cashRecords.Where(record => string.Equals(record.PaymentType, "CashRefund", StringComparison.OrdinalIgnoreCase))
                             .Select(record => (IReadOnlyList<string>)new[]
                             {
+                                record.Reference,
                                 FormatDateTime(record.PaymentDate),
                                 operations.FirstOrDefault(operation => operation.Id == record.OperationId)?.OperationNumber ?? "Related operation",
                                 DescribePaymentMethod(record.SubType),
+                                PaymentReferenceService.FormatExternalTransactionReference(record.SubType, record.TransactionReference) ?? "-",
                                 FormatMoney(record.Amount),
                                 GetUserDisplayName(record.CreatedBy, userLookup),
                                 record.Notes ?? "-"
                             }).ToList(),
                         "No refund payouts were recorded."),
-                    new PdfTableSection(
+                    new(
                         "Adjustments",
-                        ["Date", "Type", "Amount", "Status", "Created by", "Notes"],
+                        ["Reference", "Date", "Type", "External reference", "Amount", "Status", "Created by", "Notes"],
                         adjustments.Select(adjustment => (IReadOnlyList<string>)new[]
                         {
+                            adjustment.Reference,
                             FormatDateTime(adjustment.CreatedAt),
                             adjustment.AdjustmentType,
+                            PaymentReferenceService.FormatExternalTransactionReference(adjustment.RefundPaymentMethod, adjustment.RefundTransactionReference) ?? "-",
                             FormatMoney(adjustment.Amount),
                             adjustment.Status,
                             GetUserDisplayName(adjustment.CreatedBy, userLookup),
@@ -1660,12 +2526,12 @@ public static partial class ReportsEndpoints
         var document = BuildEnterpriseDocument(
             "Merchant statement",
             "Commercial relationship and financial position",
-            DocumentRecordCodes.Create("MER", merchant.Id),
+            merchant.Reference,
             summary,
             sections,
             language,
             GetUserDisplayName(currentUser.UserId, userLookup),
-            clock.UtcNow);
+            clock.EgyptNow);
         var exportExtension = exportFormat == ExportFormat.Excel ? "xlsx" : "pdf";
         return await CreateDocumentExportAsync(document, exportFormat, $"merchant-statement.{exportExtension}", $"download://reports/merchants/{merchantId}/statement.{exportExtension}", reportingDbContext, currentUser, clock, documentJobs, httpRequest, cancellationToken);
     }
@@ -1674,6 +2540,7 @@ public static partial class ReportsEndpoints
         Guid id,
         string? language,
         string? format,
+        string? groupingLevel,
         OperationsDbContext operationsDbContext,
         CatalogDbContext catalogDbContext,
         InventoryDbContext inventoryDbContext,
@@ -1687,7 +2554,8 @@ public static partial class ReportsEndpoints
         CancellationToken cancellationToken)
     {
         if (!TryResolveExportFormat(format, [ExportFormat.Pdf, ExportFormat.Excel], out var exportFormat)) return InvalidExportFormat();
-        if (!ReportingServiceCollectionExtensions.TryParseLanguage(language, out _)) return InvalidDocumentLanguage();
+        if (!ReportingServiceCollectionExtensions.TryParseLanguage(language, out var documentLanguage)) return InvalidDocumentLanguage();
+        if (ValidateItemGrouping(groupingLevel, "stocktake-summary", out var selectedGrouping) is { } groupingError) return groupingError;
 
         var session = await operationsDbContext.StocktakeSessions
             .Include(value => value.StocktakeAdjustmentLines)
@@ -1704,9 +2572,10 @@ public static partial class ReportsEndpoints
             .Where(value => skuIds.Contains(value.Id))
             .ToDictionaryAsync(value => value.Id, cancellationToken);
         var userLookup = await LoadUserLookupAsync(identityDbContext, session, cancellationToken);
+        var stocktakeSessionLabel = BuildStocktakeSessionLabel(location?.Name, session.SessionDate, language);
         var summary = new List<PdfFact>
         {
-            new("Session", DocumentRecordCodes.Create("STK", session.Id)),
+            new("Session", stocktakeSessionLabel),
             new("Location", location?.Name ?? "Unavailable"),
             new("Status", session.Status),
             new("Performed by", GetUserDisplayName(session.PerformedBy, userLookup)),
@@ -1745,7 +2614,7 @@ public static partial class ReportsEndpoints
                 [
                     new PdfTableSection(
                         "Stocktake lines",
-                        ["SKU", "Product", "Lot", "Batch expiry", "System", "Physical", "Delta", "Note"],
+                        ["SKU", "Product", "Batch expiry", "System", "Physical", "Delta", "Note"],
                         session.StocktakeAdjustmentLines.Select(line =>
                         {
                             skus.TryGetValue(line.SkuId, out var sku);
@@ -1753,7 +2622,6 @@ public static partial class ReportsEndpoints
                             {
                                 sku?.SkuCode ?? "Unavailable",
                                 sku?.Product.Name ?? "-",
-                                line.LotNumber ?? "-",
                                 FormatDate(line.ExpiryDate),
                                 line.SystemQtyBefore.ToString(),
                                 line.PhysicalCount.ToString(),
@@ -1768,12 +2636,69 @@ public static partial class ReportsEndpoints
         var document = BuildEnterpriseDocument(
             "Stocktake summary",
             "Physical count and discrepancy review",
-            DocumentRecordCodes.Create("STK", session.Id),
+            string.Empty,
             summary,
             sections,
             language,
             GetUserDisplayName(currentUser.UserId, userLookup),
             clock.UtcNow);
+        if (!string.IsNullOrWhiteSpace(groupingLevel))
+        {
+            var details = session.StocktakeAdjustmentLines.Select(line =>
+            {
+                skus.TryGetValue(line.SkuId, out var sku);
+                var piecesPerPack = line.PiecesPerPackSnapshot;
+                var conversionKnown = piecesPerPack is > 0 || line.SystemPackCount == 0 && line.PhysicalPackCount == 0;
+                var systemPieces = conversionKnown ? line.SystemPieceCount + line.SystemPackCount * (piecesPerPack ?? 0) : 0;
+                var countedPieces = conversionKnown ? line.PhysicalPieceCount + line.PhysicalPackCount * (piecesPerPack ?? 0) : 0;
+                var variancePieces = line.DeltaPhysicalPieces ?? (line.SystemPackCount == 0 && line.PhysicalPackCount == 0
+                    ? line.PhysicalPieceCount - line.SystemPieceCount : (int?)null);
+                var variant = string.Join(" · ", new[]
+                {
+                    sku?.ColorName,
+                    sku?.PowerSign is not null || sku?.PowerValue.HasValue == true ? $"{sku?.PowerSign}{sku?.PowerValue?.ToString(CultureInfo.InvariantCulture)}" : null,
+                    sku?.Size
+                }.Where(value => !string.IsNullOrWhiteSpace(value)));
+                return new ReportItemDetail(
+                    sku?.ProductId ?? line.SkuId,
+                    sku?.Product.Name ?? "-",
+                    line.SkuId,
+                    sku?.SkuCode ?? "Unavailable",
+                    string.IsNullOrWhiteSpace(variant) ? null : variant,
+                    session.LocationId,
+                    location?.Name,
+                    line.LotNumber,
+                    line.ExpiryDate,
+                    line.PhysicalPackCount,
+                    0,
+                    line.PhysicalPieceCount,
+                    countedPieces,
+                    0,
+                    0,
+                    conversionKnown,
+                    conversionKnown ? systemPieces : null,
+                    conversionKnown ? countedPieces : null,
+                    variancePieces,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    false,
+                    string.IsNullOrWhiteSpace(line.LotNumber) || !line.ExpiryDate.HasValue);
+            }).ToArray();
+            var groupedTable = BuildStocktakeItemHierarchyTable(details, selectedGrouping, documentLanguage);
+            var tables = exportFormat == ExportFormat.Excel ? new List<TableSection> { groupedTable } : document.Tables.ToList();
+            var lineTableIndex = tables.FindIndex(value => string.Equals(value.Title, Localized("Stocktake lines", documentLanguage), StringComparison.Ordinal));
+            if (lineTableIndex >= 0) tables[lineTableIndex] = groupedTable;
+            document = document with
+            {
+                Tables = tables,
+                Metadata = document.Metadata with { Landscape = true, RowCount = tables.Sum(value => value.Rows.Count) }
+            };
+        }
         var exportExtension = exportFormat == ExportFormat.Excel ? "xlsx" : "pdf";
         return await CreateDocumentExportAsync(document, exportFormat, $"stocktake-summary.{exportExtension}", $"download://reports/stocktakes/{id}/summary.{exportExtension}", reportingDbContext, currentUser, clock, documentJobs, httpRequest, cancellationToken);
     }
@@ -1963,6 +2888,16 @@ public static partial class ReportsEndpoints
 
     private static string FormatDateTime(DateTime? value) => value?.ToString("dd/MM/yyyy HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) ?? "-";
 
+    private static string BuildStocktakeSessionLabel(string? locationName, DateTime sessionDate, string? language)
+    {
+        var languageTag = language?.Trim().ToLowerInvariant();
+        var location = string.IsNullOrWhiteSpace(locationName)
+            ? languageTag == "ar" ? "موقع غير متاح" : languageTag == "bi" ? "موقع غير متاح / Location unavailable" : "Location unavailable"
+            : locationName;
+        var label = languageTag == "ar" ? "جلسة جرد" : languageTag == "bi" ? "جلسة جرد / Stocktake session" : "Stocktake session";
+        return $"{label} · {location} · {FormatDateTime(sessionDate)}";
+    }
+
     private static string JoinValues(IEnumerable<string>? values)
     {
         var items = values?.Where(value => !string.IsNullOrWhiteSpace(value)).ToArray() ?? [];
@@ -2135,7 +3070,7 @@ public static partial class ReportsEndpoints
 
 }
 
-public sealed record StockReportRow(Guid LocationId, string LocationName, string LocationType, Guid SkuId, string? SkuCode, string? ProductName, int AvailableQty, int ReservedInWarehouseQty, int ReservedWithRepQty, int? TargetQty, DateTime LastUpdated, string? ColorName = null, int? PiecesPerPack = null, int LoosePieceQuantity = 0, string? ProductType = null);
+public sealed record StockReportRow(Guid LocationId, string LocationName, string LocationType, Guid SkuId, string? SkuCode, string? ProductName, int AvailableQty, int ReservedInWarehouseQty, int ReservedWithRepQty, int? TargetQty, DateTime LastUpdated, string? ColorName = null, int? PiecesPerPack = null, int LoosePieceQuantity = 0, string? ProductType = null, IReadOnlyList<ReportItemDetail>? Items = null);
 
 public sealed record FinancialSummaryResponse(
     decimal TotalSales,
@@ -2150,13 +3085,30 @@ public sealed record FinancialSummaryResponse(
     public decimal TotalExpectedLiquidFunds => ExpectedCashOnHand + ExpectedBankBalance + ExpectedWalletBalance;
 }
 
-public sealed record OperationReportRow(Guid Id, string OperationNumber, string? ExternalReference, string OperationType, string Status, Guid? MerchantId, string? ClientName, string? PaymentMethod, int Quantity, int BonusQuantity, decimal Total, DateTime CreatedAt, DateTime? ConfirmedAt);
+public sealed record OperationReportRow(Guid Id, string OperationNumber, string? ExternalReference, string OperationType, string Status, Guid? MerchantId, string? ClientName, string? PaymentMethod, int Quantity, int BonusQuantity, decimal Total, DateTime CreatedAt, DateTime? ConfirmedAt)
+{
+    public IReadOnlyList<ReportItemDetail> Items { get; init; } = [];
+}
 
-public sealed record PaymentReportRow(Guid Id, Guid OperationId, string? OperationNumber, Guid? MerchantId, string PaymentMethod, decimal TotalAmount, decimal AmountPaid, decimal RemainingAmount, string Status, string SettlementStatus, Guid? AssignedTo, DateTime LastModifiedAt, decimal RefundDue);
+public sealed record PaymentReportRow(Guid Id, Guid OperationId, string? OperationNumber, Guid? MerchantId, string PaymentMethod, decimal TotalAmount, decimal AmountPaid, decimal RemainingAmount, string Status, string SettlementStatus, Guid? AssignedTo, DateTime LastModifiedAt, decimal RefundDue)
+{
+    public string Reference { get; init; } = "";
+    public string RecordKind { get; init; } = "OtherPayment";
+    public string? ExternalTransactionReference { get; init; }
+    public decimal? ReturnSettlementRemaining { get; init; }
+    public decimal? QuotedDeliveryFee { get; init; }
+    public decimal? QuotedCodCharge { get; init; }
+}
 
-public sealed record SupplyLandedCostReportRow(Guid Id, string ShipmentNumber, string SupplierName, string? InvoiceNumber, DateTime ShipmentDate, string Status, int Quantity, decimal ProductSubtotal, decimal CostSubtotal, decimal LandedTotal, Guid? InventoryReceiptOperationId, string? InventoryReceiptOperationNumber);
+public sealed record SupplyLandedCostReportRow(Guid Id, string ShipmentNumber, string SupplierName, string? InvoiceNumber, DateTime ShipmentDate, string Status, int Quantity, decimal ProductSubtotal, decimal CostSubtotal, decimal LandedTotal, Guid? InventoryReceiptOperationId, string? InventoryReceiptOperationNumber)
+{
+    public bool HasImportCosts { get; init; }
+    public IReadOnlyList<ReportItemDetail> Items { get; init; } = [];
+}
 
 public sealed record MerchantBalanceReportRow(Guid MerchantId, string BusinessName, string Status, decimal TotalSales, decimal NetCollected, decimal RemainingOwed, decimal Refunds, decimal AcceptedReturnValue, decimal AdditionalCharges, decimal AmountReductions);
+public sealed record MerchantExpiryRecallReportRow(Guid MerchantId, string MerchantName, Guid ProductId, string ProductName, DateOnly ExpiryDate, int SoldPhysicalPieces, int ReturnedPhysicalPieces, int RemainingPhysicalPieces, bool HasLegacyUnitUnknown, IReadOnlyList<MerchantExpiryRecallSkuRow> Skus, string Status, DateTime CreatedAt, DateTime UpdatedAt, DateTime? ResolvedAt, string? ResolutionNote, string? NoStockApprovalNote);
+public sealed record MerchantExpiryRecallSkuRow(Guid SkuId, string SkuCode, int SoldPhysicalPieces, int ReturnedPhysicalPieces, int RemainingPhysicalPieces, bool HasLegacyUnitUnknown, IReadOnlyList<MerchantHistorySource> Sources);
 
 public sealed record CreateExportLogRequest(string ReportType, string? GeneratedUrl);
 

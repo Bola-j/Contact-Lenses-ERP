@@ -32,38 +32,21 @@ public sealed class PaymentMigrationDiscoveryTests
     }
 
     [Fact]
-    public void PendingFinancialClosureUniquenessMigration_IsDiscoverableAndModelEnforcesPendingOperationUniqueness()
+    public void RemoveFinancialClosureAndMerchantPaymentLogGuardMigration_IsDiscoverableByPaymentsContext()
     {
-        var migrationType = typeof(EnforceOnePendingFinancialClosurePerOperation);
+        var migrationType = typeof(RemoveFinancialClosureAndEnforceMerchantPaymentLogGuard);
 
         Assert.Equal(typeof(PaymentsDbContext), migrationType.GetCustomAttribute<DbContextAttribute>()?.ContextType);
-        Assert.Equal("20260928130000_EnforceOnePendingFinancialClosurePerOperation", migrationType.GetCustomAttribute<MigrationAttribute>()?.Id);
+        Assert.Equal("20261229010000_RemoveFinancialClosureAndEnforceMerchantPaymentLogGuard", migrationType.GetCustomAttribute<MigrationAttribute>()?.Id);
 
-        var options = new DbContextOptionsBuilder<PaymentsDbContext>()
-            .UseNpgsql("Host=localhost;Database=model_only;Username=unused;Password=unused")
-            .Options;
-        using var context = new PaymentsDbContext(options);
-        var index = context.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(MerchantFinancialClosureItem))!
-            .GetIndexes()
-            .Single(value => value.Properties.Select(property => property.Name).SequenceEqual([nameof(MerchantFinancialClosureItem.OperationId)]) && value.GetFilter() == "(decision = 'Pending')");
-
-        Assert.True(index.IsUnique);
-    }
-
-    [Fact]
-    public void FinancialClosureProperties_MapToExistingSnakeCaseColumns()
-    {
         var options = new DbContextOptionsBuilder<PaymentsDbContext>()
             .UseNpgsql("Host=localhost;Database=model_only;Username=unused;Password=unused")
             .Options;
         using var context = new PaymentsDbContext(options);
         var model = context.GetService<IDesignTimeModel>().Model;
-        var item = model.FindEntityType(typeof(MerchantFinancialClosureItem))!;
-        var proposal = model.FindEntityType(typeof(MerchantFinancialClosureProposal))!;
 
-        Assert.Equal("operation_id", item.FindProperty(nameof(MerchantFinancialClosureItem.OperationId))!.GetColumnName());
-        Assert.Equal("proposal_id", item.FindProperty(nameof(MerchantFinancialClosureItem.ProposalId))!.GetColumnName());
-        Assert.Equal("account_id", proposal.FindProperty(nameof(MerchantFinancialClosureProposal.AccountId))!.GetColumnName());
+        Assert.Null(model.FindEntityType("Lensee.Modules.Payments.Data.MerchantFinancialClosureItem"));
+        Assert.Null(model.FindEntityType("Lensee.Modules.Payments.Data.MerchantFinancialClosureProposal"));
     }
 
     [Fact]

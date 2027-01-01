@@ -225,7 +225,57 @@ public sealed class StockLedgerService
         await ReceivePiecesAsync(locationId, skuId, pieceQuantity, userId, InventoryTransactionTypes.ReturnIn, lotNumber, expiryDate, notes, referenceOperationId, cancellationToken);
     }
 
-    public async Task ReceivePiecesAsync(
+    public async Task ReceiveReturnPiecesAndWriteOffAsync(
+        Guid locationId,
+        Guid skuId,
+        int pieceQuantity,
+        Guid userId,
+        string? lotNumber = null,
+        DateOnly? expiryDate = null,
+        string? notes = null,
+        Guid? referenceOperationId = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsurePositive(pieceQuantity, nameof(pieceQuantity));
+        await ExecuteRelationalWriteAsync(async () =>
+        {
+            await AcquireStockLocksAsync([new StockKey(locationId, skuId)], cancellationToken);
+            var now = _clock.EgyptNow;
+            var batch = await FindBatchAsync(locationId, skuId, lotNumber, expiryDate, cancellationToken);
+            if (batch is null)
+            {
+                batch = new InventoryBatch
+                {
+                    Id = Guid.NewGuid(),
+                    LocationId = locationId,
+                    SkuId = skuId,
+                    LotNumber = NormalizeBlank(lotNumber),
+                    ExpiryDate = expiryDate,
+                    Quantity = 0,
+                    Notes = NormalizeBlank(notes),
+                    CreatedFrom = referenceOperationId,
+                    CreatedBy = userId,
+                    CreatedAt = now
+                };
+                _dbContext.InventoryBatches.Add(batch);
+            }
+            else if (!string.IsNullOrWhiteSpace(notes))
+            {
+                batch.Notes = notes.Trim();
+            }
+
+            // Keep the physical receipt visible in the ledger while making
+            // the same quantity unavailable in the paired write-off. Do not
+            // create an OpenedPieceLot or increase the available balance.
+            AddTransaction(locationId, skuId, InventoryTransactionTypes.ReturnIn, pieceQuantity,
+                InventoryQuantityUnits.Piece, userId, referenceOperationId, now);
+            AddTransaction(locationId, skuId, InventoryTransactionTypes.WriteOff, -pieceQuantity,
+                InventoryQuantityUnits.Piece, userId, referenceOperationId, now);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }, cancellationToken);
+    }
+
+    public async Task<InventoryReceiptLedgerResult> ReceivePiecesAsync(
         Guid locationId,
         Guid skuId,
         int pieceQuantity,
@@ -238,6 +288,7 @@ public sealed class StockLedgerService
         CancellationToken cancellationToken = default)
     {
         EnsurePositive(pieceQuantity, nameof(pieceQuantity));
+        InventoryReceiptLedgerResult? result = null;
         await ExecuteRelationalWriteAsync(async () =>
         {
             await AcquireStockLocksAsync([new StockKey(locationId, skuId)], cancellationToken);
@@ -276,9 +327,11 @@ public sealed class StockLedgerService
                 CreatedBy = userId,
                 CreatedAt = now
             });
-            AddTransaction(locationId, skuId, transactionType, pieceQuantity, InventoryQuantityUnits.Piece, userId, referenceOperationId, now);
+            var transaction = AddTransaction(locationId, skuId, transactionType, pieceQuantity, InventoryQuantityUnits.Piece, userId, referenceOperationId, now);
             await _dbContext.SaveChangesAsync(cancellationToken);
+            result = new InventoryReceiptLedgerResult(batch, transaction.Id);
         }, cancellationToken);
+        return result!;
     }
 
     public async Task<InventoryBatch> ReceiveQuarantinedReturnAsync(
@@ -729,7 +782,8 @@ public sealed class StockLedgerService
         await ExecuteRelationalWriteAsync(async () =>
         {
             await AcquireStockLocksAsync([new StockKey(locationId, skuId)], cancellationToken);
-            var batch = await LoadSelectedBatchAsync(locationId, skuId, lotNumber, expiryDate, cancellationToken);
+            var batch = await LoadSelectedBatchAsync(locationId, skuId, lotNumber, expiryDate, cancellationToken,
+                allowExpired: transactionType == InventoryTransactionTypes.WriteOff && expiryDate.HasValue);
             var pieceHolds = await GetActivePiecePackHoldsByBatchAsync(locationId, skuId, cancellationToken);
             var operationHolds = _reservedPackReader is null
                 ? new Dictionary<Guid, int>()
@@ -782,13 +836,14 @@ public sealed class StockLedgerService
                     lot.LocationId == locationId &&
                     lot.SkuId == skuId &&
                     lot.LoosePieceQuantity > 0 &&
-                    (lot.PieceExpiryDate == null || lot.PieceExpiryDate >= today))
+                    (transactionType == InventoryTransactionTypes.WriteOff || lot.PieceExpiryDate == null || lot.PieceExpiryDate >= today))
                 .OrderBy(lot => lot.PieceExpiryDate == null)
                 .ThenBy(lot => lot.PieceExpiryDate)
                 .ThenBy(lot => lot.CreatedAt)
                 .ToListAsync(cancellationToken);
 
-            await EnsureEligibleOpenedSourcesAsync(locationId, skuId, looseLots.Select(value => value.SourceBatchId), today, cancellationToken);
+            await EnsureEligibleOpenedSourcesAsync(locationId, skuId, looseLots.Select(value => value.SourceBatchId), today, cancellationToken,
+                allowExpired: transactionType == InventoryTransactionTypes.WriteOff);
 
             var heldByLot = await GetActivePieceLooseHoldsByLotAsync(locationId, skuId, cancellationToken);
             if (looseLots.Sum(lot => Math.Max(0, lot.LoosePieceQuantity - heldByLot.GetValueOrDefault(lot.Id))) < pieceQuantity)
@@ -876,11 +931,12 @@ public sealed class StockLedgerService
                 .Where(lot =>
                     lot.LocationId == locationId &&
                     lot.SkuId == skuId &&
-                    lot.LotNumber == normalizedLot &&
+                    (normalizedLot == null || lot.LotNumber == normalizedLot) &&
                     lot.BatchExpiryDate == expiryDate &&
                     lot.LoosePieceQuantity > 0 &&
                     (lot.PieceExpiryDate == null || lot.PieceExpiryDate >= today))
-                .OrderBy(lot => lot.CreatedAt)
+                .OrderBy(lot => normalizedLot == null && lot.LotNumber != null)
+                .ThenBy(lot => lot.CreatedAt)
                 .ToListAsync(cancellationToken);
 
             await EnsureEligibleOpenedSourcesAsync(locationId, skuId, looseLots.Select(value => value.SourceBatchId), today, cancellationToken);
@@ -908,7 +964,8 @@ public sealed class StockLedgerService
             if (remaining > 0)
             {
                 var packsToOpen = checked((int)(((long)remaining + piecesPerPack - 1) / piecesPerPack));
-                var batch = await LoadSelectedBatchAsync(locationId, skuId, normalizedLot, expiryDate, cancellationToken);
+                var batch = await LoadSelectedBatchAsync(locationId, skuId, normalizedLot, expiryDate, cancellationToken,
+                    allowExpired: transactionType == InventoryTransactionTypes.WriteOff && expiryDate.HasValue);
                 var activePackHolds = await GetActivePiecePackHoldsByBatchAsync(locationId, skuId, cancellationToken);
                 var operationPacks = _reservedPackReader is null
                     ? new Dictionary<Guid, int>()
@@ -1719,31 +1776,36 @@ public sealed class StockLedgerService
             .ToListAsync(cancellationToken);
     }
 
-    private async Task EnsureEligibleOpenedSourcesAsync(Guid locationId, Guid skuId, IEnumerable<Guid> sourceBatchIds, DateOnly today, CancellationToken cancellationToken)
+    private async Task EnsureEligibleOpenedSourcesAsync(Guid locationId, Guid skuId, IEnumerable<Guid> sourceBatchIds, DateOnly today, CancellationToken cancellationToken, bool allowExpired = false)
     {
         var ids = sourceBatchIds.Distinct().ToArray();
         if (ids.Length == 0) return;
         var eligible = await _dbContext.InventoryBatches
             .Where(value => ids.Contains(value.Id) && value.LocationId == locationId && value.SkuId == skuId &&
-                !value.IsQuarantined && (value.ExpiryDate == null || value.ExpiryDate >= today))
+                !value.IsQuarantined && (allowExpired || value.ExpiryDate == null || value.ExpiryDate >= today))
             .Select(value => value.Id).ToListAsync(cancellationToken);
         if (eligible.Count != ids.Length)
             throw new InvalidOperationException("An opened piece lot has missing, quarantined, expired, or mismatched source-batch provenance.");
     }
 
-    private async Task<InventoryBatch?> LoadSelectedBatchAsync(Guid locationId, Guid skuId, string? lotNumber, DateOnly? expiryDate, CancellationToken cancellationToken)
+    private async Task<InventoryBatch?> LoadSelectedBatchAsync(Guid locationId, Guid skuId, string? lotNumber, DateOnly? expiryDate, CancellationToken cancellationToken, bool allowExpired = false)
     {
         var today = DateOnly.FromDateTime(_clock.EgyptNow);
         var normalizedLot = NormalizeBlank(lotNumber);
-        return await _dbContext.InventoryBatches.FirstOrDefaultAsync(batch =>
-            batch.LocationId == locationId &&
-            batch.SkuId == skuId &&
-            batch.LotNumber == normalizedLot &&
-            batch.ExpiryDate == expiryDate &&
-            batch.Quantity > 0 &&
-            !batch.IsQuarantined &&
-            (batch.ExpiryDate == null || batch.ExpiryDate >= today),
-            cancellationToken);
+        return await _dbContext.InventoryBatches
+            .Where(batch =>
+                batch.LocationId == locationId &&
+                batch.SkuId == skuId &&
+                (normalizedLot == null || batch.LotNumber == normalizedLot) &&
+                batch.ExpiryDate == expiryDate &&
+                batch.Quantity > 0 &&
+                !batch.IsQuarantined &&
+                (allowExpired || batch.ExpiryDate == null || batch.ExpiryDate >= today))
+            .OrderBy(batch => normalizedLot == null && batch.LotNumber != null)
+            .ThenByDescending(batch => batch.Quantity)
+            .ThenBy(batch => batch.CreatedAt)
+            .ThenBy(batch => batch.Id)
+            .FirstOrDefaultAsync(cancellationToken);
     }
 
     private async Task<StockBalance?> GetBalanceAsync(Guid locationId, Guid skuId, CancellationToken cancellationToken) =>

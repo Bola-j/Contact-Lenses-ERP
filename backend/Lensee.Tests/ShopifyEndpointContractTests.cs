@@ -469,7 +469,13 @@ public sealed class ShopifyEndpointContractTests : IClassFixture<OperationsEndpo
 
         using (var diagnosticScope = factory.Services.CreateScope())
         {
-            var received = await diagnosticScope.ServiceProvider.GetRequiredService<OperationsDbContext>().ShopifyWebhookEvents.SingleAsync();
+            var events = diagnosticScope.ServiceProvider.GetRequiredService<OperationsDbContext>().ShopifyWebhookEvents;
+            var received = await events.AsNoTracking().SingleAsync();
+            for (var attempt = 0; received.Status != "Imported" && attempt < 50; attempt++)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100));
+                received = await events.AsNoTracking().SingleAsync();
+            }
             Assert.Equal("Imported", received.Status);
             Assert.NotNull(received.OperationId);
         }

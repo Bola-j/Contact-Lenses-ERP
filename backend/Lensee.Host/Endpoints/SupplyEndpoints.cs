@@ -231,7 +231,7 @@ public static class SupplyEndpoints
             CorrelationId = string.IsNullOrWhiteSpace(request.CorrelationId) ? Guid.NewGuid().ToString("N") : request.CorrelationId.Trim()
         };
         dbContext.SupplyPayments.Add(payment);
-        AddHistory(dbContext, new SupplyShipment { Id = id }, "SupplyPaymentCreate", payment.CreatedBy, payment.CreatedAt, $"Supply payment {payment.Id} created as draft.");
+        AddHistory(dbContext, new SupplyShipment { Id = id }, "SupplyPaymentCreate", payment.CreatedBy, payment.CreatedAt, $"Supply payment draft created ({payment.Amount:N2}).");
         await PersistenceBoundary.CommitAsync(dbContext, cancellationToken);
         return Results.Created($"/api/v1/supply/shipments/{id}/payments/{payment.Id}", ToPaymentResponse(payment));
     }
@@ -547,7 +547,7 @@ public static class SupplyEndpoints
         foreach (var manifest in shipment.Lines)
             session.Lines.Add(new SupplyReceivingLine { Id = Guid.NewGuid(), ReceivingSessionId = session.Id, ShipmentLineId = manifest.Id, ReceivedQuantity = 0, QuantityUnit = "Pack", Notes = manifest.Notes });
         operations.SupplyReceivingSessions.Add(session);
-        AddHistory(operations, shipment, "ReceivingSessionCreate", user.UserId ?? Guid.Empty, now, $"Receiving count session {session.Id} created.");
+        AddHistory(operations, shipment, "ReceivingSessionCreate", user.UserId ?? Guid.Empty, now, "Receiving count session created.");
         try
         {
             await PersistenceBoundary.CommitAsync(operations, ct);
@@ -632,6 +632,7 @@ public static class SupplyEndpoints
             if (lines.Any(x => x.ReceivedQuantity > 0 && x.ExpiryDate is null && manifestById[x.ShipmentLineId].ExpiryDate is null)) throw new ArgumentException("Each received SKU requires an expiry date.");
             var skuIds = lines.Select(x => manifestById[x.ShipmentLineId].SkuId).Distinct().ToArray();
             if (await catalog.Skus.CountAsync(x => skuIds.Contains(x.Id) && x.IsActive && x.Product.IsActive && x.Product.DeletedAt == null, ct) != skuIds.Length) throw new ArgumentException("A received SKU or product is inactive or unavailable.");
+            var receiptSkus = await catalog.Skus.Include(sku => sku.Product).Where(sku => skuIds.Contains(sku.Id)).ToDictionaryAsync(sku => sku.Id, ct);
             var operation = new OperationLog { Id = Guid.NewGuid(), OperationNumber = $"OP-{now:yyyyMMddHHmmss}-{RandomNumberGenerator.GetInt32(100, 1000)}", OperationType = InventoryReceipt, Status = Received, DestinationLocationId = shipment.DestinationLocationId, Notes = $"Supply receipt {shipment.ShipmentNumber}. {session.Notes}".Trim(), CreatedBy = actor, CreatedAt = now, ConfirmedBy = actor, ConfirmedAt = now };
             foreach (var count in lines)
             {
@@ -645,6 +646,12 @@ public static class SupplyEndpoints
                     SkuId = manifest.SkuId,
                     ProductNameSnapshot = manifest.ProductNameSnapshot,
                     SkuCodeSnapshot = manifest.SkuCodeSnapshot,
+                    ProductIdSnapshot = receiptSkus[manifest.SkuId].ProductId,
+                    ProductTypeSnapshot = receiptSkus[manifest.SkuId].Product.ProductType,
+                    ColorNameSnapshot = receiptSkus[manifest.SkuId].ColorName,
+                    PowerSignSnapshot = receiptSkus[manifest.SkuId].PowerSign,
+                    PowerValueSnapshot = receiptSkus[manifest.SkuId].PowerValue,
+                    SizeSnapshot = receiptSkus[manifest.SkuId].Size,
                     Section = "Standard",
                     Quantity = count.ReceivedQuantity,
                     EntryMode = "Packs",
@@ -671,7 +678,7 @@ public static class SupplyEndpoints
             session.Status = "Confirmed"; session.ConfirmedAt = now; session.ConfirmedBy = actor; session.InventoryReceiptOperationId = operation.Id;
             foreach (var line in lines) prior[line.ShipmentLineId] = prior.GetValueOrDefault(line.ShipmentLineId) + line.ReceivedQuantity;
             shipment.Status = shipment.Lines.All(x => prior.GetValueOrDefault(x.Id) == x.Quantity) ? Received : PartiallyReceived; shipment.ConfirmedAt = now; shipment.ConfirmedBy = actor;
-            AddHistory(operations, shipment, "ReceivingSessionConfirm", actor, now, $"Physical receipt {operation.OperationNumber} posted from receiving count {session.Id}.");
+            AddHistory(operations, shipment, "ReceivingSessionConfirm", actor, now, $"Physical receipt {operation.OperationNumber} posted from receiving count.");
             await PersistenceBoundary.CommitAsync(operations, ct);
         }, ct, operations);
         }

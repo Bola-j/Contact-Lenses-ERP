@@ -15,6 +15,13 @@ public partial class OperationLine
 
     public string SkuCodeSnapshot { get; set; } = null!;
 
+    public Guid? ProductIdSnapshot { get; set; }
+    public string? ProductTypeSnapshot { get; set; }
+    public string? ColorNameSnapshot { get; set; }
+    public string? PowerSignSnapshot { get; set; }
+    public decimal? PowerValueSnapshot { get; set; }
+    public string? SizeSnapshot { get; set; }
+
     public string? MerchantNameSnapshot { get; set; }
 
     public string? RepresentativeNameSnapshot { get; set; }

@@ -141,8 +141,6 @@ namespace Lensee.Modules.Finance.Migrations
                         {
                             t.HasCheckConstraint("chk_c_level_withdrawal_amount", "amount > 0");
 
-                            t.HasCheckConstraint("chk_c_level_withdrawal_reason", "length(trim(reason)) > 0");
-
                             t.HasCheckConstraint("chk_c_level_withdrawal_status", "status in ('Draft','PendingReview','Posted','Rejected','Corrected')");
                         });
                 });

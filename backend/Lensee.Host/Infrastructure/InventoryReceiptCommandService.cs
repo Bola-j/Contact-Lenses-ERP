@@ -41,6 +41,8 @@ public sealed class InventoryReceiptCommandService
         Guid locationId,
         Guid skuId,
         int packQuantity,
+        int? pieceQuantity,
+        string? entryMode,
         string? lotNumber,
         DateOnly? expiryDate,
         string? notes,
@@ -73,20 +75,20 @@ public sealed class InventoryReceiptCommandService
                 return;
             }
 
-            var receipt = await _ledgerService.ReceiveReceiptWithLedgerAsync(
-                locationId,
-                skuId,
-                packQuantity,
-                _currentUser.UserId ?? Guid.Empty,
-                lotNumber,
-                expiryDate,
-                notes,
-                cancellationToken);
+            var isPieces = string.Equals(entryMode, "Pieces", StringComparison.OrdinalIgnoreCase);
+            var receipt = isPieces
+                ? await _ledgerService.ReceivePiecesAsync(locationId, skuId, pieceQuantity!.Value,
+                    _currentUser.UserId ?? Guid.Empty, InventoryTransactionTypes.Receipt,
+                    lotNumber, expiryDate, notes, null, cancellationToken)
+                : await _ledgerService.ReceiveReceiptWithLedgerAsync(locationId, skuId, packQuantity,
+                    _currentUser.UserId ?? Guid.Empty, lotNumber, expiryDate, notes, cancellationToken);
             var response = new InventoryReceiptExecutionResponse(
                 receipt.Batch.Id,
                 receipt.Batch.LocationId,
                 receipt.Batch.SkuId,
-                receipt.Batch.Quantity);
+                receipt.Batch.Quantity,
+                isPieces ? "Pieces" : null,
+                isPieces ? pieceQuantity : null);
             command.BatchId = receipt.Batch.Id;
             command.StockTransactionId = receipt.StockTransactionId;
             command.ResponseBatchQuantity = response.BatchPackQuantity;
@@ -97,8 +99,8 @@ public sealed class InventoryReceiptCommandService
                 "InventoryReceipt",
                 receipt.Batch.Id,
                 "Create",
-                new { locationId, skuId, packQuantity, lotNumber, expiryDate },
-                packQuantity,
+                new { locationId, skuId, packQuantity, pieceQuantity, entryMode, lotNumber, expiryDate },
+                isPieces ? pieceQuantity : packQuantity,
                 cancellationToken);
             await _inventoryDbContext.SaveChangesAsync(cancellationToken);
             result = InventoryReceiptExecutionResult.Completed(response, false);
@@ -227,7 +229,9 @@ public sealed record InventoryReceiptExecutionResponse(
     Guid BatchId,
     Guid LocationId,
     Guid SkuId,
-    int BatchPackQuantity);
+    int BatchPackQuantity,
+    string? EntryMode = null,
+    int? ReceivedPieceQuantity = null);
 
 public sealed record InventoryReceiptExecutionResult(
     bool IsKeyReused,

@@ -99,10 +99,14 @@ public sealed record CatalogEventEnvelope(
 public sealed class PaymentWorkflowNotificationHandler : IAppEventHandler<PaymentWorkflowChangedEvent>
 {
     private readonly NotificationsDbContext _notificationsDbContext;
+    private readonly BusinessReferenceResolver _referenceResolver;
 
-    public PaymentWorkflowNotificationHandler(NotificationsDbContext notificationsDbContext)
+    public PaymentWorkflowNotificationHandler(
+        NotificationsDbContext notificationsDbContext,
+        BusinessReferenceResolver referenceResolver)
     {
         _notificationsDbContext = notificationsDbContext;
+        _referenceResolver = referenceResolver;
     }
 
     public async Task HandleAsync(PaymentWorkflowChangedEvent appEvent, CancellationToken cancellationToken = default)
@@ -117,15 +121,26 @@ public sealed class PaymentWorkflowNotificationHandler : IAppEventHandler<Paymen
             targets.Add((null, LenseeRoles.Admin));
         }
 
+        var resolvedPay = await _referenceResolver.ResolveAsync("Payment", appEvent.PaymentLogId, cancellationToken);
+        var resolvedOp = appEvent.OperationId.HasValue
+            ? await _referenceResolver.ResolveAsync("Operation", appEvent.OperationId.Value, cancellationToken)
+            : null;
+        var resolvedMerchant = appEvent.MerchantId.HasValue
+            ? await _referenceResolver.ResolveAsync("Merchant", appEvent.MerchantId.Value, cancellationToken)
+            : null;
+        var message = BuildPaymentMessage(appEvent, resolvedOp, resolvedMerchant);
+
         foreach (var target in targets)
         {
             _notificationsDbContext.NotificationLogs.Add(new NotificationLog
             {
                 Id = Guid.NewGuid(),
                 AlertType = appEvent.EventType,
-                Message = BuildPaymentMessage(appEvent),
+                Message = message,
                 ReferenceId = appEvent.PaymentLogId,
                 ReferenceType = "PaymentLog",
+                ReferenceCode = resolvedPay?.Code,
+                ReferenceTitle = resolvedPay?.Code,
                 TargetUserId = target.UserId,
                 TargetRole = target.Role,
                 Channel = "InApp",
@@ -137,13 +152,19 @@ public sealed class PaymentWorkflowNotificationHandler : IAppEventHandler<Paymen
         await _notificationsDbContext.SaveChangesAsync(cancellationToken);
     }
 
-    private static string BuildPaymentMessage(PaymentWorkflowChangedEvent appEvent)
+    private static string BuildPaymentMessage(
+        PaymentWorkflowChangedEvent appEvent,
+        ResolvedBusinessReference? resolvedOp,
+        ResolvedBusinessReference? resolvedMerchant)
     {
-        var context = appEvent.OperationId.HasValue
-            ? $" Operation {AuditEventPayload.FriendlyReference("Operation", appEvent.OperationId.Value)} is linked."
+        var context = !string.IsNullOrWhiteSpace(resolvedOp?.Code)
+            ? $" Operation {resolvedOp.Code} is linked."
             : string.Empty;
-        var merchant = appEvent.MerchantId.HasValue
-            ? $" Merchant {AuditEventPayload.FriendlyReference("Merchant", appEvent.MerchantId.Value)} is affected."
+        var merchantLabel = !string.IsNullOrWhiteSpace(resolvedMerchant?.DisplayName)
+            ? $"{resolvedMerchant.DisplayName} ({resolvedMerchant.Code})"
+            : resolvedMerchant?.Code;
+        var merchant = !string.IsNullOrWhiteSpace(merchantLabel)
+            ? $" Merchant {merchantLabel} is affected."
             : string.Empty;
 
         return $"{appEvent.Message}{merchant}{context} Open Payments to review assignment, approval state, paid amount, and remaining effect.";
@@ -153,21 +174,31 @@ public sealed class PaymentWorkflowNotificationHandler : IAppEventHandler<Paymen
 public sealed class OperationCorrectionNotificationHandler : IAppEventHandler<OperationCorrectionChangedEvent>
 {
     private readonly NotificationsDbContext _notificationsDbContext;
+    private readonly BusinessReferenceResolver _referenceResolver;
 
-    public OperationCorrectionNotificationHandler(NotificationsDbContext notificationsDbContext)
+    public OperationCorrectionNotificationHandler(
+        NotificationsDbContext notificationsDbContext,
+        BusinessReferenceResolver referenceResolver)
     {
         _notificationsDbContext = notificationsDbContext;
+        _referenceResolver = referenceResolver;
     }
 
     public async Task HandleAsync(OperationCorrectionChangedEvent appEvent, CancellationToken cancellationToken = default)
     {
+        var resolvedProposal = await _referenceResolver.ResolveAsync("OperationCorrection", appEvent.CorrectionProposalId, cancellationToken);
+        var resolvedOp = await _referenceResolver.ResolveAsync("Operation", appEvent.OperationId, cancellationToken);
+        var code = resolvedProposal?.Code ?? resolvedOp?.Code;
+        var opContext = !string.IsNullOrWhiteSpace(resolvedOp?.Code) ? $" for operation {resolvedOp.Code}" : string.Empty;
         _notificationsDbContext.NotificationLogs.Add(new NotificationLog
         {
             Id = Guid.NewGuid(),
             AlertType = $"OperationCorrection{appEvent.Action}",
-            Message = $"Operation correction {appEvent.Action}. Review the correction workflow and immutable operation lineage.",
+            Message = $"Operation correction {code ?? appEvent.Action}{opContext} ({appEvent.Action}). Review the correction workflow and immutable operation lineage.",
             ReferenceId = appEvent.CorrectionProposalId,
             ReferenceType = "OperationCorrection",
+            ReferenceCode = code,
+            ReferenceTitle = resolvedOp?.Code ?? code,
             TargetRole = LenseeRoles.Admin,
             Channel = "InApp",
             IsRead = false,

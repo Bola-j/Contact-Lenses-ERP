@@ -49,8 +49,10 @@ test("Supply attributes resolve a SKU and clear stale selections", async ({ page
   await expect(page.locator(".stock-supply-workspace .supply-form-card")).toHaveCSS("border-top-width", "4px");
   await page.screenshot({ path: "artifacts/design-proposals/supply-implemented.png", fullPage: true });
   await page.locator("#supply-supplier").fill("Meridian Medical");
+  await line.locator(".supply-line-expiry").fill("01/06/2031");
   await page.locator("#supply-form button[type='submit']").click();
   await expect.poll(() => postedShipment?.lines?.[0]?.skuId).toBe(firstSkuId);
+  expect(postedShipment.lines[0].expiryDate).toBe("01/06/2031");
 });
 
 test("stock workspace sections render their scoped visual boundaries", async ({ page }) => {

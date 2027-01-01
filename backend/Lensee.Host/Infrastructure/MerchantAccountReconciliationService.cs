@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Npgsql;
+using NpgsqlTypes;
 using Lensee.Modules.Operations.Data;
 using Lensee.Modules.Finance.Data;
 using Lensee.Modules.Payments.Data;
@@ -39,7 +41,16 @@ public sealed class MerchantAccountService
         // owns the account lock; detaching it would discard pending NextSequence
         // changes created earlier in the transaction.
         var account = _payments.MerchantReceivableAccounts.Local.FirstOrDefault(value => value.MerchantId == merchantId);
-        if (account is not null) return account;
+        if (account is not null)
+        {
+            if (_payments.Database.IsRelational() && _payments.Entry(account).State != EntityState.Added)
+            {
+                await _payments.Database.ExecuteSqlInterpolatedAsync($"select 1 from payments.merchant_receivable_accounts where \"Id\" = {account.Id} for update", cancellationToken);
+                if (_payments.Entry(account).State == EntityState.Unchanged)
+                    await _payments.Entry(account).ReloadAsync(cancellationToken);
+            }
+            return account;
+        }
 
         account = await _payments.MerchantReceivableAccounts.FirstOrDefaultAsync(value => value.MerchantId == merchantId, cancellationToken);
         if (account is not null)
@@ -77,11 +88,14 @@ public sealed class MerchantAccountService
 
     public async Task<MerchantOperationObligation> PostSaleAsync(Guid merchantId, Guid operationId, decimal amount, Guid actorId, DateTime now, string? notes, CancellationToken cancellationToken)
     {
+        if (_payments.Database.IsRelational() && _payments.Database.CurrentTransaction is null)
+            return await InMerchantTransactionAsync(() => PostSaleAsync(merchantId, operationId, amount, actorId, now, notes, cancellationToken), cancellationToken);
+
         if (amount <= 0) throw new ArgumentOutOfRangeException(nameof(amount));
         var account = await GetOrCreateForUpdateAsync(merchantId, actorId, now, cancellationToken);
         var existing = await _payments.MerchantOperationObligations.SingleOrDefaultAsync(value => value.OperationId == operationId, cancellationToken);
         if (existing is not null) return existing;
-        await AppendAsync(account, "SaleCharge", amount, 0m, null, null, "OperationSale", operationId, operationId, null, actorId, now, notes, cancellationToken);
+        var entry = await AppendAsync(account, "SaleCharge", amount, 0m, null, null, "OperationSale", operationId, operationId, null, actorId, now, notes, cancellationToken);
         var obligation = new MerchantOperationObligation
         {
             Id = Guid.NewGuid(),
@@ -104,6 +118,9 @@ public sealed class MerchantAccountService
         DateTime now,
         CancellationToken cancellationToken)
     {
+        if (_payments.Database.IsRelational() && _payments.Database.CurrentTransaction is null)
+            return await InMerchantTransactionAsync(() => PostOpeningBalanceAsync(charge, actorId, now, cancellationToken), cancellationToken);
+
         if (charge.Amount <= 0) throw new ArgumentOutOfRangeException(nameof(charge.Amount));
         var existing = await _payments.MerchantOperationObligations
             .SingleOrDefaultAsync(value => value.SourceType == "OpeningBalanceCharge" && value.SourceId == charge.Id, cancellationToken);
@@ -248,36 +265,24 @@ public sealed class MerchantAccountService
 
     public async Task<MerchantAccountEntry?> PostCreditForSourceAsync(Guid merchantId, Guid sourceId, Guid? operationId, decimal amount, string entryType, Guid actorId, DateTime now, string? notes, CancellationToken cancellationToken)
     {
+        if (_payments.Database.IsRelational() && _payments.Database.CurrentTransaction is null)
+            return await InMerchantTransactionAsync(() => PostCreditForSourceAsync(merchantId, sourceId, operationId, amount, entryType, actorId, now, notes, cancellationToken), cancellationToken);
+
         if (amount <= 0) return null;
         var account = await GetOrCreateForUpdateAsync(merchantId, actorId, now, cancellationToken);
         var entry = await AppendAsync(account, entryType, 0m, amount, null, null, entryType, sourceId, operationId, null, actorId, now, notes, cancellationToken);
         if (entryType == "BalanceReduction")
         {
-            // A merchant-account reduction is deliberately unallocated.  A
-            // source-linked reduction, conversely, can affect only its one
-            // sale obligation; it must never spill into older/newer orders.
-            if (operationId.HasValue)
-                await AllocateCollectionCreditAsync(account.Id, entry, null, actorId, now, cancellationToken, operationId);
+            // Source references remain traceable on the entry, while all posted
+            // merchant credits settle the shared account opening-first/FIFO.
+            await AllocateCreditAsync(account.Id, entry, null, actorId, now, cancellationToken, preferredOperationId: null);
         }
         else if (entryType == "ReturnCredit")
         {
-            var preferredOperationId = await ResolveSaleOperationForCreditAsync(operationId, cancellationToken);
-            await AllocateCreditAsync(account.Id, entry, null, actorId, now, cancellationToken, preferredOperationId);
+            await AllocateCreditAsync(account.Id, entry, null, actorId, now, cancellationToken, preferredOperationId: null);
         }
         await _payments.SaveChangesAsync(cancellationToken);
         return entry;
-    }
-
-    private async Task<Guid?> ResolveSaleOperationForCreditAsync(Guid? operationId, CancellationToken cancellationToken)
-    {
-        if (!operationId.HasValue) return null;
-        var sourceLineIds = await _operations.OperationLineSourceAllocations.AsNoTracking()
-            .Where(value => _operations.OperationLines.Any(line => line.Id == value.TargetOperationLineId && line.OperationId == operationId.Value))
-            .Select(value => value.SourceOperationId)
-            .Distinct()
-            .Take(2)
-            .ToListAsync(cancellationToken);
-        return sourceLineIds.Count == 1 ? sourceLineIds[0] : operationId;
     }
 
     public async Task<MerchantAccountEntry?> PostDebitForOperationAsync(Guid merchantId, Guid operationId, decimal amount, string entryType, Guid actorId, DateTime now, string? notes, CancellationToken cancellationToken)
@@ -285,6 +290,9 @@ public sealed class MerchantAccountService
 
     public async Task<MerchantAccountEntry?> PostDebitForSourceAsync(Guid merchantId, Guid sourceId, Guid? operationId, decimal amount, string entryType, Guid actorId, DateTime now, string? notes, CancellationToken cancellationToken)
     {
+        if (_payments.Database.IsRelational() && _payments.Database.CurrentTransaction is null)
+            return await InMerchantTransactionAsync(() => PostDebitForSourceAsync(merchantId, sourceId, operationId, amount, entryType, actorId, now, notes, cancellationToken), cancellationToken);
+
         if (amount <= 0) return null;
         var account = await GetOrCreateForUpdateAsync(merchantId, actorId, now, cancellationToken);
         var entry = await AppendAsync(account, entryType, amount, 0m, null, null, entryType, sourceId, operationId, null, actorId, now, notes, cancellationToken);
@@ -294,6 +302,9 @@ public sealed class MerchantAccountService
 
     public async Task<MerchantAccountEntry> PostUnlinkedRefundPayoutAsync(Guid merchantId, Guid payoutId, Guid? operationId, decimal amount, string method, string? transactionReference, Guid actorId, DateTime now, string? notes, CancellationToken cancellationToken)
     {
+        if (_payments.Database.IsRelational() && _payments.Database.CurrentTransaction is null)
+            return await InMerchantTransactionAsync(() => PostUnlinkedRefundPayoutAsync(merchantId, payoutId, operationId, amount, method, transactionReference, actorId, now, notes, cancellationToken), cancellationToken);
+
         ValidateMovement(method, transactionReference);
         if (amount <= 0) throw new ArgumentOutOfRangeException(nameof(amount));
         var account = await GetOrCreateForUpdateAsync(merchantId, actorId, now, cancellationToken);
@@ -355,7 +366,7 @@ public sealed class MerchantAccountService
             value.SourceType == "PaymentCollection" && value.SourceId == paymentId && value.EntryType == "Collection", cancellationToken);
         if (existing is not null) return existing;
         await LockOpenObligationsAsync(account.Id, cancellationToken);
-        var entry = await AppendAsync(account, "Collection", 0m, amount, method, transactionReference, "PaymentCollection", paymentId, null, paymentId, actorId, now, notes, cancellationToken);
+        var entry = await AppendAsync(account, "Collection", 0m, amount, method, transactionReference, "PaymentCollection", paymentId, requiredOperationId, paymentId, actorId, now, notes, cancellationToken);
         await AllocateCollectionCreditAsync(account.Id, entry, requestedAllocations, actorId, now, cancellationToken, requiredOperationId);
         await _payments.SaveChangesAsync(cancellationToken);
         return entry;
@@ -366,16 +377,62 @@ public sealed class MerchantAccountService
         if (amount <= 0) return [];
         var account = await _payments.MerchantReceivableAccounts.AsNoTracking().SingleOrDefaultAsync(value => value.MerchantId == merchantId, cancellationToken);
         if (account is null) return [];
+        var projection = await GetSettlementProjectionAsync(merchantId, cancellationToken);
         var obligations = await _payments.MerchantOperationObligations.AsNoTracking()
-            .Where(value => value.AccountId == account.Id && value.Status == "Open")
-            .OrderBy(value => value.PostedAt).ThenBy(value => value.Id).ToListAsync(cancellationToken);
-        var allocated = await _payments.EffectiveCreditAllocations().AsNoTracking()
-            .Where(value => obligations.Select(obligation => obligation.Id).Contains(value.ObligationId) && value.Entry.CreditAmount > 0)
-            .GroupBy(value => value.ObligationId).Select(group => new { group.Key, Amount = group.Sum(value => value.Amount) })
-            .ToDictionaryAsync(value => value.Key, value => value.Amount, cancellationToken);
-        return BuildCollectionAllocations(obligations, allocated, amount, null)
-            .Select(value => new MerchantAllocationPreview(value.ObligationId, value.Amount, obligations.Single(obligation => obligation.Id == value.ObligationId).OperationId))
-            .ToList();
+            .Where(value => value.AccountId == account.Id)
+            .OrderBy(value => value.SourceType == "OpeningBalanceCharge" ? 0 : 1)
+            .ThenBy(value => value.PostedAt).ThenBy(value => value.Id).ToListAsync(cancellationToken);
+        var postedOpeningIds = (await _payments.MerchantOpeningBalanceCharges.AsNoTracking()
+            .Where(value => value.MerchantId == merchantId && value.Status == "Posted")
+            .Select(value => value.Id).ToListAsync(cancellationToken)).ToHashSet();
+        obligations = obligations.Where(value => value.SourceType != "OpeningBalanceCharge" || postedOpeningIds.Contains(value.SourceId)).ToList();
+        var remainingById = new Dictionary<Guid, decimal>();
+        var openingSettled = Math.Max(obligations.Where(value => value.SourceType == "OpeningBalanceCharge").Sum(value => value.OriginalAmount)
+            - (projection?.OpeningRemaining ?? 0m), 0m);
+        foreach (var obligation in obligations)
+        {
+            if (obligation.SourceType == "OpeningBalanceCharge")
+            {
+                var applied = Math.Min(obligation.OriginalAmount, openingSettled);
+                remainingById[obligation.Id] = obligation.OriginalAmount - applied;
+                openingSettled -= applied;
+            }
+            else
+                remainingById[obligation.Id] = obligation.OperationId.HasValue
+                    ? projection?.RemainingByOperation.GetValueOrDefault(obligation.OperationId.Value) ?? 0m : 0m;
+        }
+        // A debit with no matching obligation or standalone charge sits above
+        // the projected liabilities. It must be cleared before their FIFO
+        // remaining amounts can change.
+        var standaloneLiability = await _payments.MerchantAccountEntries.AsNoTracking()
+            .Where(value => value.AccountId == account.Id && value.Status == Posted &&
+                value.EntryType == "AdditionalCharge" && value.OperationId == null)
+            .SumAsync(value => (decimal?)value.DebitAmount, cancellationToken) ?? 0m;
+        var trackedLiability = (projection?.SettlementLiabilityByOperation.Values.Sum() ?? 0m)
+            + obligations.Where(value => value.SourceType == "OpeningBalanceCharge").Sum(value => value.OriginalAmount)
+            + standaloneLiability;
+        var unmatchedDue = Math.Max((projection?.AmountDue ?? 0m) - trackedLiability, 0m);
+        var available = amount;
+        var result = new List<MerchantAllocationPreview>();
+        var unmatchedApplied = Math.Min(unmatchedDue, available);
+        if (unmatchedApplied > 0m)
+        {
+            result.Add(new MerchantAllocationPreview(Guid.Empty, unmatchedApplied, null, "AccountOnlyDue"));
+            available -= unmatchedApplied;
+        }
+        foreach (var obligation in obligations)
+        {
+            var allocated = Math.Min(remainingById[obligation.Id], available);
+            if (allocated <= 0m) continue;
+            result.Add(new MerchantAllocationPreview(obligation.Id, allocated, obligation.OperationId,
+                obligation.SourceType == "OpeningBalanceCharge" ? "OpeningBalance" : "Sale"));
+            available -= allocated;
+            if (available <= 0m) break;
+        }
+        var accountOnlyApplied = Math.Min(Math.Max((projection?.AccountOnlyDue ?? 0m) - unmatchedDue, 0m), available);
+        if (accountOnlyApplied > 0m)
+            result.Add(new MerchantAllocationPreview(Guid.Empty, accountOnlyApplied, null, "AccountOnlyDue"));
+        return result;
     }
 
     public async Task<MerchantOperationCollectionCapacity?> GetOperationCollectionCapacityAsync(Guid merchantId, Guid operationId, CancellationToken cancellationToken)
@@ -389,24 +446,24 @@ public sealed class MerchantAccountService
             .Select(value => new
             {
                 value.Id,
-                value.OriginalAmount,
-                Allocated = _payments.EffectiveCreditAllocations()
-                    .Where(allocation => allocation.ObligationId == value.Id && allocation.Entry.CreditAmount > 0)
-                    .Sum(allocation => (decimal?)allocation.Amount) ?? 0m
+                value.OriginalAmount
             })
             .SingleOrDefaultAsync(cancellationToken);
         if (obligation is null) return null;
 
-        // The immutable obligation anchors the operation to this account, but
-        // approved operation-level charges/credits can legitimately change the
-        // amount that must be collected before financial closure.  Keep the
-        // source-scoped collection cap aligned with that same settlement math.
-        var settlementAmount = await GetOperationSettlementLiabilityAsync(account.Id, operationId, obligation.OriginalAmount, cancellationToken);
-        return new MerchantOperationCollectionCapacity(obligation.Id, settlementAmount, Math.Max(settlementAmount - obligation.Allocated, 0m));
+        var projection = await GetSettlementProjectionAsync(merchantId, cancellationToken);
+        if (projection is null ||
+            !projection.SettlementLiabilityByOperation.TryGetValue(operationId, out var settlementAmount) ||
+            !projection.RemainingByOperation.TryGetValue(operationId, out var remaining))
+            return null;
+        return new MerchantOperationCollectionCapacity(obligation.Id, settlementAmount, remaining);
     }
 
     public async Task<MerchantAccountEntry> PostRefundPayoutAsync(Guid merchantId, Guid reservationId, Guid payoutId, decimal amount, string method, string? transactionReference, Guid actorId, DateTime now, string? notes, CancellationToken cancellationToken)
     {
+        if (_payments.Database.IsRelational() && _payments.Database.CurrentTransaction is null)
+            return await InMerchantTransactionAsync(() => PostRefundPayoutAsync(merchantId, reservationId, payoutId, amount, method, transactionReference, actorId, now, notes, cancellationToken), cancellationToken);
+
         ValidateMovement(method, transactionReference);
         if (amount <= 0) throw new ArgumentOutOfRangeException(nameof(amount));
         var account = await GetOrCreateForUpdateAsync(merchantId, actorId, now, cancellationToken);
@@ -463,6 +520,87 @@ public sealed class MerchantAccountService
         return new MerchantAccountSnapshot(account.Id, account.MerchantId, Math.Max(net, 0m), grossCredit, Math.Max(grossCredit - reserved, 0m), reserved, totals?.Debit ?? 0m, totals?.Credit ?? 0m, pendingCollections, completedRefunds, account.OpenedAt);
     }
 
+    public async Task<MerchantAccountSettlementProjection?> GetSettlementProjectionAsync(Guid merchantId, CancellationToken cancellationToken)
+    {
+        var projections = await GetSettlementProjectionsAsync([merchantId], cancellationToken);
+        return projections.GetValueOrDefault(merchantId);
+    }
+
+    public async Task<IReadOnlyDictionary<Guid, MerchantAccountSettlementProjection>> GetSettlementProjectionsAsync(IReadOnlyCollection<Guid> merchantIds, CancellationToken cancellationToken)
+    {
+        if (merchantIds.Count == 0) return new Dictionary<Guid, MerchantAccountSettlementProjection>();
+        var accounts = await _payments.MerchantReceivableAccounts.AsNoTracking()
+            .Where(value => merchantIds.Contains(value.MerchantId))
+            .Select(value => new { value.Id, value.MerchantId })
+            .ToListAsync(cancellationToken);
+        if (accounts.Count == 0) return new Dictionary<Guid, MerchantAccountSettlementProjection>();
+        var accountIds = accounts.Select(value => value.Id).ToArray();
+        var entries = await _payments.MerchantAccountEntries.AsNoTracking()
+            .Where(value => accountIds.Contains(value.AccountId) && value.Status == Posted)
+            .Select(value => new SettlementEntryProjection(value.AccountId, value.OperationId, value.EntryType, value.DebitAmount, value.CreditAmount))
+            .ToListAsync(cancellationToken);
+        var postedOpeningChargeIds = (await _payments.MerchantOpeningBalanceCharges.AsNoTracking()
+            .Where(value => merchantIds.Contains(value.MerchantId) && value.Status == "Posted")
+            .Select(value => value.Id)
+            .ToListAsync(cancellationToken)).ToHashSet();
+        var obligations = await _payments.MerchantOperationObligations.AsNoTracking()
+            .Where(value => accountIds.Contains(value.AccountId))
+            .Select(value => new SettlementObligationProjection(value.AccountId, value.Id, value.OperationId, value.SourceType, value.SourceId, value.OriginalAmount, value.PostedAt))
+            .ToListAsync(cancellationToken);
+
+        var result = new Dictionary<Guid, MerchantAccountSettlementProjection>();
+        foreach (var account in accounts)
+        {
+            var accountEntries = entries.Where(value => value.AccountId == account.Id).ToList();
+            var accountObligations = obligations.Where(value => value.AccountId == account.Id &&
+                (value.SourceType != "OpeningBalanceCharge" || postedOpeningChargeIds.Contains(value.SourceId))).ToList();
+            var liabilityByObligation = accountObligations.ToDictionary(value => value.Id, value => value.OriginalAmount);
+            foreach (var charge in accountEntries.Where(value => (value.EntryType is "AdditionalCharge" or "ExchangeSurcharge") && value.OperationId.HasValue))
+            {
+                var obligation = accountObligations.SingleOrDefault(value => value.OperationId == charge.OperationId);
+                if (obligation is not null) liabilityByObligation[obligation.Id] += charge.DebitAmount;
+            }
+
+            var netDue = accountEntries.Sum(value => value.DebitAmount - value.CreditAmount);
+            var amountDue = Math.Max(netDue, 0m);
+            var order = accountObligations
+            .OrderBy(value => value.SourceType == "OpeningBalanceCharge" ? 0 : 1)
+            .ThenBy(value => value.PostedAt)
+            .ThenBy(value => value.Id)
+            .ToList();
+            // An account-level additional charge is a real liability after the
+            // recorded opening balance and sales, not an implicit first claim
+            // on every new collection.
+            var standaloneLiability = accountEntries.Where(value =>
+                value.EntryType == "AdditionalCharge" && !value.OperationId.HasValue)
+                .Sum(value => value.DebitAmount);
+            var totalLiability = order.Sum(value => liabilityByObligation[value.Id]) + standaloneLiability;
+            var settlement = Math.Max(totalLiability - amountDue, 0m);
+            var remainingByOperation = new Dictionary<Guid, decimal>();
+            var liabilityByOperation = new Dictionary<Guid, decimal>();
+            var openingRemaining = 0m;
+            foreach (var obligation in order)
+            {
+                var liability = liabilityByObligation[obligation.Id];
+                var applied = Math.Min(liability, settlement);
+                settlement -= applied;
+                var remaining = liability - applied;
+                if (obligation.OperationId.HasValue)
+                {
+                    liabilityByOperation[obligation.OperationId.Value] = liabilityByOperation.GetValueOrDefault(obligation.OperationId.Value) + liability;
+                    remainingByOperation[obligation.OperationId.Value] = remainingByOperation.GetValueOrDefault(obligation.OperationId.Value) + remaining;
+                }
+                else if (obligation.SourceType == "OpeningBalanceCharge")
+                    openingRemaining += remaining;
+            }
+
+            var standaloneApplied = Math.Min(standaloneLiability, settlement);
+            var accountOnlyDue = standaloneLiability - standaloneApplied + Math.Max(amountDue - totalLiability, 0m);
+            result[account.MerchantId] = new MerchantAccountSettlementProjection(account.Id, amountDue, Math.Max(-netDue, 0m), openingRemaining, accountOnlyDue, liabilityByOperation, remainingByOperation);
+        }
+        return result;
+    }
+
     public async Task<MerchantAccountFinancialBreakdown?> GetFinancialBreakdownAsync(Guid merchantId, CancellationToken cancellationToken)
     {
         var snapshot = await GetSnapshotAsync(merchantId, cancellationToken);
@@ -487,17 +625,10 @@ public sealed class MerchantAccountService
         if (account is null)
             return new MerchantOpeningBalanceSummary(chargeRows.Where(value => value.Status == "Posted").Sum(value => value.Amount), 0m, chargeRows.Where(value => value.Status == "Posted").Sum(value => value.Amount), chargeRows.Min(value => value.AsOfDate));
 
-        var obligations = await _payments.MerchantOperationObligations.AsNoTracking()
-            .Where(value => value.AccountId == account.Id && value.SourceType == "OpeningBalanceCharge" && postedIds.Contains(value.SourceId))
-            .ToListAsync(cancellationToken);
-        var obligationIds = obligations.Select(value => value.Id).ToArray();
-        var allocated = obligationIds.Length == 0
-            ? 0m
-            : await _payments.EffectiveAllocations().AsNoTracking()
-                .Where(value => obligationIds.Contains(value.ObligationId))
-                .SumAsync(value => (decimal?)value.Amount, cancellationToken) ?? 0m;
         var original = chargeRows.Where(value => value.Status == "Posted").Sum(value => value.Amount);
-        return new MerchantOpeningBalanceSummary(original, allocated, Math.Max(0m, original - allocated), chargeRows.Min(value => value.AsOfDate));
+        var projection = await GetSettlementProjectionAsync(merchantId, cancellationToken);
+        var remaining = projection?.OpeningRemaining ?? 0m;
+        return new MerchantOpeningBalanceSummary(original, Math.Max(0m, original - remaining), remaining, chargeRows.Min(value => value.AsOfDate));
     }
 
     public async Task<IReadOnlyDictionary<Guid, MerchantAccountFinancialBreakdown>> GetFinancialBreakdownsAsync(IReadOnlyCollection<Guid> merchantIds, CancellationToken cancellationToken)
@@ -542,7 +673,7 @@ public sealed class MerchantAccountService
         return entries.Select(value =>
         {
             running += value.DebitAmount - value.CreditAmount;
-            return new MerchantStatementRow(value.Id, value.Sequence, value.PostedAt, value.EntryType, value.OperationId, value.PaymentId, value.DebitAmount, value.CreditAmount, running, value.PaymentMethod, value.TransactionReference, value.Status, value.Notes, value.PostedBy);
+            return new MerchantStatementRow(value.Id, value.Sequence, value.PostedAt, value.EntryType, value.OperationId, value.PaymentId, value.DebitAmount, value.CreditAmount, running, value.PaymentMethod, value.TransactionReference, value.Status, value.Notes, value.PostedBy, value.SourceId);
         }).ToList();
     }
 
@@ -603,15 +734,18 @@ public sealed class MerchantAccountService
             .Select(value => value.Id)
             .ToListAsync(cancellationToken)).ToHashSet();
         obligations = obligations.Where(value => value.OperationId.HasValue && finalizedInstallmentSaleIds.Contains(value.OperationId.Value)).ToList();
-        var allocationRows = await _payments.EffectiveCreditAllocations().AsNoTracking()
-            .Where(value => obligations.Select(obligation => obligation.Id).Contains(value.ObligationId) && value.Entry.CreditAmount > 0)
-            .GroupBy(value => value.ObligationId)
-            .Select(group => new { ObligationId = group.Key, Amount = group.Sum(value => value.Amount) })
-            .ToDictionaryAsync(value => value.ObligationId, value => value.Amount, cancellationToken);
-        var salePercentages = obligations.Where(value => value.OriginalAmount > 0).Select(value => Math.Min((allocationRows.GetValueOrDefault(value.Id) / value.OriginalAmount) * 100m, 100m)).ToList();
-        var discipline = salePercentages.Count == 0 ? 0m : salePercentages.Average();
-        var obligationTotal = obligations.Sum(value => value.OriginalAmount);
-        var coverage = obligationTotal == 0 ? 0m : Math.Min((allocationRows.Values.Sum() / obligationTotal) * 100m, 100m);
+        var projection = await GetSettlementProjectionAsync(merchantId, cancellationToken);
+        var saleValues = obligations.Where(value => value.OriginalAmount > 0 && value.OperationId.HasValue)
+            .Select(value =>
+            {
+                var operationId = value.OperationId!.Value;
+                var liability = projection?.SettlementLiabilityByOperation.GetValueOrDefault(operationId) ?? value.OriginalAmount;
+                var remaining = projection?.RemainingByOperation.GetValueOrDefault(operationId) ?? liability;
+                return new { Liability = liability, Settled = Math.Max(liability - remaining, 0m) };
+            }).Where(value => value.Liability > 0m).ToList();
+        var discipline = saleValues.Count == 0 ? 0m : saleValues.Average(value => Math.Min(value.Settled / value.Liability * 100m, 100m));
+        var obligationTotal = saleValues.Sum(value => value.Liability);
+        var coverage = obligationTotal == 0m ? 0m : Math.Min(saleValues.Sum(value => value.Settled) / obligationTotal * 100m, 100m);
         var settings = await GetClassificationSettingsAsync(cancellationToken);
         var exposureScore = Math.Max(0m, 100m - (snapshot.AmountDue / settings.HighExposureThreshold * 100m));
         var score = Math.Round(discipline * settings.DisciplineWeight + coverage * settings.CollectionCoverageWeight + exposureScore * settings.ExposureWeight, 2);
@@ -699,6 +833,14 @@ public sealed class MerchantAccountService
             """).ToListAsync(cancellationToken);
     }
 
+    private async Task<T> InMerchantTransactionAsync<T>(Func<Task<T>> action, CancellationToken ct)
+    {
+        await using var transaction = await _payments.Database.BeginTransactionAsync(ct);
+        var result = await action();
+        await transaction.CommitAsync(ct);
+        return result;
+    }
+
     private async Task<MerchantAccountEntry> AppendAsync(MerchantReceivableAccount account, string entryType, decimal debit, decimal credit, string? method, string? transactionReference, string sourceType, Guid sourceId, Guid? operationId, Guid? paymentId, Guid actorId, DateTime now, string? notes, CancellationToken cancellationToken)
     {
         var existing = await _payments.MerchantAccountEntries.SingleOrDefaultAsync(value => value.SourceType == sourceType && value.SourceId == sourceId && value.EntryType == entryType, cancellationToken);
@@ -729,56 +871,29 @@ public sealed class MerchantAccountService
 
     private async Task AllocateCreditAsync(Guid accountId, MerchantAccountEntry entry, IReadOnlyList<MerchantAllocationInput>? requested, Guid actorId, DateTime now, CancellationToken cancellationToken, Guid? preferredOperationId)
     {
-        var obligations = await LockOpenObligationsAsync(accountId, cancellationToken);
-        var allocatedByObligation = await _payments.EffectiveCreditAllocations()
-            .Where(value => obligations.Select(obligation => obligation.Id).Contains(value.ObligationId) && value.Entry.CreditAmount > 0)
-            .GroupBy(value => value.ObligationId).Select(group => new { group.Key, Amount = group.Sum(value => value.Amount) })
-            .ToDictionaryAsync(value => value.Key, value => value.Amount, cancellationToken);
-        var allocations = requested?.Count > 0 ? requested : BuildCollectionAllocations(obligations, allocatedByObligation, entry.CreditAmount, preferredOperationId);
-        if (allocations.Sum(value => value.Amount) > entry.CreditAmount) throw new InvalidOperationException("Allocations exceed the collection amount.");
-        foreach (var allocation in allocations)
-        {
-            var obligation = obligations.SingleOrDefault(value => value.Id == allocation.ObligationId) ?? throw new InvalidOperationException("Allocation obligation does not belong to this merchant account.");
-            var remaining = Math.Max(obligation.OriginalAmount - allocatedByObligation.GetValueOrDefault(obligation.Id), 0m);
-            if (allocation.Amount <= 0 || allocation.Amount > remaining) throw new InvalidOperationException("Allocation exceeds the remaining obligation amount.");
-            _payments.MerchantEntryAllocations.Add(new MerchantEntryAllocation { Id = Guid.NewGuid(), EntryId = entry.Id, ObligationId = obligation.Id, Amount = allocation.Amount, AllocatedAt = now, AllocatedBy = actorId });
-            allocatedByObligation[obligation.Id] = allocatedByObligation.GetValueOrDefault(obligation.Id) + allocation.Amount;
-            if (allocatedByObligation[obligation.Id] >= obligation.OriginalAmount) obligation.Status = "Settled";
-        }
+        // Allocation records are historical explanations, not the settlement ledger.
+        // Compute the trace from the account state before this entry is persisted.
+        if (await _payments.MerchantEntryAllocations.AnyAsync(value => value.EntryId == entry.Id, cancellationToken)) return;
+        var merchantId = await _payments.MerchantReceivableAccounts.Where(value => value.Id == accountId)
+            .Select(value => value.MerchantId).SingleAsync(cancellationToken);
+        var preview = await PreviewAllocationsAsync(merchantId, entry.CreditAmount, cancellationToken);
+        foreach (var allocation in preview.Where(value => value.ObligationId != Guid.Empty))
+            _payments.MerchantEntryAllocations.Add(new MerchantEntryAllocation
+            {
+                Id = Guid.NewGuid(),
+                EntryId = entry.Id,
+                ObligationId = allocation.ObligationId,
+                Amount = allocation.Amount,
+                AllocatedAt = now,
+                AllocatedBy = actorId
+            });
     }
 
     private async Task AllocateCollectionCreditAsync(Guid accountId, MerchantAccountEntry entry, IReadOnlyList<MerchantAllocationInput>? requested, Guid actorId, DateTime now, CancellationToken cancellationToken, Guid? requiredOperationId)
     {
-        if (!requiredOperationId.HasValue)
-        {
-            await AllocateCreditAsync(accountId, entry, requested, actorId, now, cancellationToken, preferredOperationId: null);
-            return;
-        }
-
-        if (requested is { Count: > 0 })
-            throw new InvalidOperationException("Operation-scoped collections cannot override their allocation.");
-
-        var obligations = await LockOpenObligationsAsync(accountId, cancellationToken);
-        var obligation = obligations.SingleOrDefault(value => value.OperationId == requiredOperationId.Value)
-            ?? throw new InvalidOperationException("The selected operation no longer has an open merchant receivable.");
-        var allocated = await _payments.EffectiveCreditAllocations()
-            .Where(value => value.ObligationId == obligation.Id && value.Entry.CreditAmount > 0)
-            .SumAsync(value => (decimal?)value.Amount, cancellationToken) ?? 0m;
-        var settlementAmount = await GetOperationSettlementLiabilityAsync(accountId, requiredOperationId.Value, obligation.OriginalAmount, cancellationToken);
-        var remaining = Math.Max(settlementAmount - allocated, 0m);
-        if (entry.CreditAmount > remaining)
-            throw new InvalidOperationException("Collection exceeds the selected operation's remaining receivable amount.");
-
-        _payments.MerchantEntryAllocations.Add(new MerchantEntryAllocation
-        {
-            Id = Guid.NewGuid(),
-            EntryId = entry.Id,
-            ObligationId = obligation.Id,
-            Amount = entry.CreditAmount,
-            AllocatedAt = now,
-            AllocatedBy = actorId
-        });
-        if (entry.CreditAmount == remaining) obligation.Status = "Settled";
+        // SourceOperation and caller allocations are trace hints only. All
+        // posted merchant receipts settle opening balance first, then sales FIFO.
+        await AllocateCreditAsync(accountId, entry, null, actorId, now, cancellationToken, preferredOperationId: null);
     }
 
     private async Task<decimal> GetOperationSettlementLiabilityAsync(Guid accountId, Guid operationId, decimal fallbackAmount, CancellationToken cancellationToken)
@@ -791,9 +906,10 @@ public sealed class MerchantAccountService
         var saleTotal = entries.Where(value => value.EntryType == "SaleCharge").Sum(value => value.DebitAmount);
         if (saleTotal <= 0m) return fallbackAmount;
 
-        var credits = entries.Where(value => value.EntryType is "ReturnCredit" or "ExchangeCredit").Sum(value => value.CreditAmount);
         var charges = entries.Where(value => value.EntryType is "AdditionalCharge" or "ExchangeSurcharge").Sum(value => value.DebitAmount);
-        return Math.Max(saleTotal + charges - credits, 0m);
+        // Posted return value is represented by effective allocations. Subtracting
+        // it here as well would count the same credit twice.
+        return Math.Max(saleTotal + charges, 0m);
     }
 
     private static IReadOnlyList<MerchantAllocationInput> BuildCollectionAllocations(
@@ -803,7 +919,7 @@ public sealed class MerchantAccountService
         Guid? preferredOperationId)
     {
         var ordered = obligations
-            .OrderBy(value => preferredOperationId.HasValue && value.OperationId == preferredOperationId.Value ? 0 : value.OperationId.HasValue ? 1 : 2)
+            .OrderBy(value => value.SourceType == "OpeningBalanceCharge" ? 0 : preferredOperationId.HasValue && value.OperationId == preferredOperationId.Value ? 1 : value.OperationId.HasValue ? 2 : 3)
             .ThenBy(value => value.PostedAt)
             .ThenBy(value => value.Id)
             .ToList();
@@ -849,12 +965,15 @@ public sealed class MerchantAccountService
 }
 
 public sealed record MerchantAllocationInput(Guid ObligationId, decimal Amount);
-public sealed record MerchantAllocationPreview(Guid ObligationId, decimal Amount, Guid? OperationId);
+public sealed record MerchantAllocationPreview(Guid ObligationId, decimal Amount, Guid? OperationId, string? Kind = null);
 public sealed record MerchantOperationCollectionCapacity(Guid ObligationId, decimal OriginalAmount, decimal RemainingAmount);
 public sealed record MerchantAccountSnapshot(Guid AccountId, Guid MerchantId, decimal AmountDue, decimal GrossCredit, decimal CreditAvailable, decimal ReservedRefunds, decimal TotalDebits, decimal TotalCredits, decimal PendingCollections, decimal CompletedRefunds, DateTime OpenedAt)
 {
     public decimal RefundDue => GrossCredit;
 }
+public sealed record MerchantAccountSettlementProjection(Guid AccountId, decimal AmountDue, decimal CreditAvailable, decimal OpeningRemaining, decimal AccountOnlyDue, IReadOnlyDictionary<Guid, decimal> SettlementLiabilityByOperation, IReadOnlyDictionary<Guid, decimal> RemainingByOperation);
+internal sealed record SettlementEntryProjection(Guid AccountId, Guid? OperationId, string EntryType, decimal DebitAmount, decimal CreditAmount);
+internal sealed record SettlementObligationProjection(Guid AccountId, Guid Id, Guid? OperationId, string SourceType, Guid SourceId, decimal OriginalAmount, DateTime PostedAt);
 /// <summary>
 /// The merchant account has exactly seven financial aspects. Exchange values
 /// are folded into accepted returns or additional charges, rather than being a
@@ -875,7 +994,7 @@ public sealed record MerchantAccountFinancialBreakdown(Guid MerchantId, decimal 
     public decimal ChangeNet => 0m;
 }
 public sealed record MerchantOpeningBalanceSummary(decimal OriginalAmount, decimal AllocatedAmount, decimal RemainingAmount, DateOnly? AsOfDate);
-public sealed record MerchantStatementRow(Guid Id, long Sequence, DateTime PostedAt, string EntryType, Guid? OperationId, Guid? PaymentId, decimal DebitAmount, decimal CreditAmount, decimal RunningBalance, string? PaymentMethod, string? TransactionReference, string Status, string? Notes, Guid PostedBy);
+public sealed record MerchantStatementRow(Guid Id, long Sequence, DateTime PostedAt, string EntryType, Guid? OperationId, Guid? PaymentId, decimal DebitAmount, decimal CreditAmount, decimal RunningBalance, string? PaymentMethod, string? TransactionReference, string Status, string? Notes, Guid PostedBy, Guid SourceId = default);
 public sealed record MerchantAccountClassification(string Grade, decimal Score, decimal PaymentDisciplinePercent, decimal CollectionCoveragePercent, IReadOnlyList<string> Flags, DateTime WindowStart, DateTime WindowEnd)
 {
     public static MerchantAccountClassification Empty { get; } = new("-", 0m, 0m, 0m, [], DateTime.MinValue, DateTime.MinValue);

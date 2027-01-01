@@ -6,6 +6,7 @@ namespace Lensee.Modules.Payments.Data;
 public partial class MainPaymentLog
 {
     public Guid Id { get; set; }
+    public string Reference { get; set; } = null!;
 
     public Guid OperationId { get; set; }
 

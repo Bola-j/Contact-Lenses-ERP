@@ -1,11 +1,17 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 
 namespace Lensee.Modules.CRM.Data;
 
 public partial class CrmDbContext : DbContext
 {
+    private static readonly SemaphoreSlim InMemoryReferenceGate = new(1, 1);
+
     public CrmDbContext(DbContextOptions<CrmDbContext> options)
         : base(options)
     {
@@ -16,6 +22,98 @@ public partial class CrmDbContext : DbContext
     public virtual DbSet<MerchantNote> MerchantNotes { get; set; }
 
     public virtual DbSet<Representative> Representatives { get; set; }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        if (!Database.IsRelational())
+        {
+            InMemoryReferenceGate.Wait();
+            try
+            {
+                AssignInMemoryReferences();
+                return base.SaveChanges(acceptAllChangesOnSuccess);
+            }
+            finally
+            {
+                InMemoryReferenceGate.Release();
+            }
+        }
+
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsRelational())
+        {
+            await InMemoryReferenceGate.WaitAsync(cancellationToken);
+            try
+            {
+                AssignInMemoryReferences();
+                return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+            }
+            finally
+            {
+                InMemoryReferenceGate.Release();
+            }
+        }
+
+        return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void AssignInMemoryReferences()
+    {
+        AssignSequential(Merchants, "MER", static e => e.Reference, static (e, v) => e.Reference = v);
+        AssignSequential(Representatives, "REP", static e => e.Reference, static (e, v) => e.Reference = v);
+    }
+
+    private void AssignSequential<TEntity>(
+        DbSet<TEntity> dbSet,
+        string prefix,
+        Func<TEntity, string?> getter,
+        Action<TEntity, string> setter)
+        where TEntity : class
+    {
+        ChangeTracker.DetectChanges();
+
+        var pending = ChangeTracker.Entries<TEntity>()
+            .Where(entry => entry.State == EntityState.Added && string.IsNullOrWhiteSpace(getter(entry.Entity)))
+            .ToList();
+        if (pending.Count == 0)
+        {
+            return;
+        }
+
+        var tokenPrefix = $"{prefix}-";
+        var persistedMax = dbSet.AsNoTracking()
+            .AsEnumerable()
+            .Select(entity => ParseSequentialNumber(getter(entity), tokenPrefix))
+            .DefaultIfEmpty(0L)
+            .Max();
+        var localMax = dbSet.Local
+            .Select(entity => ParseSequentialNumber(getter(entity), tokenPrefix))
+            .DefaultIfEmpty(0L)
+            .Max();
+        var next = Math.Max(persistedMax, localMax);
+
+        foreach (var entry in pending)
+        {
+            next++;
+            setter(entry.Entity, string.Create(CultureInfo.InvariantCulture, $"{tokenPrefix}{next:D12}"));
+        }
+    }
+
+    private static long ParseSequentialNumber(string? value, string prefix)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return 0L;
+        }
+
+        return long.TryParse(value[prefix.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : 0L;
+    }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -35,9 +133,15 @@ public partial class CrmDbContext : DbContext
                 .IsUnique()
                 .HasFilter("(external_provider IS NOT NULL AND external_customer_id IS NOT NULL)");
 
+            entity.HasIndex(e => e.Reference, "ux_merchants_reference").IsUnique();
+
             entity.Property(e => e.Id)
                 .HasDefaultValueSql("uuid_generate_v4()")
                 .HasColumnName("id");
+            entity.Property(e => e.Reference)
+                .HasMaxLength(24)
+                .HasColumnName("reference")
+                .ValueGeneratedOnAdd();
             entity.Property(e => e.Address).HasColumnName("address");
             entity.Property(e => e.BusinessName)
                 .HasMaxLength(255)
@@ -114,9 +218,15 @@ public partial class CrmDbContext : DbContext
 
             entity.HasIndex(e => e.Status, "idx_representatives_status").HasFilter("(is_deleted = false)");
 
+            entity.HasIndex(e => e.Reference, "ux_representatives_reference").IsUnique();
+
             entity.Property(e => e.Id)
                 .HasDefaultValueSql("uuid_generate_v4()")
                 .HasColumnName("id");
+            entity.Property(e => e.Reference)
+                .HasMaxLength(24)
+                .HasColumnName("reference")
+                .ValueGeneratedOnAdd();
             entity.Property(e => e.AssignedLocationId).HasColumnName("assigned_location_id");
             entity.Property(e => e.DeletedAt)
                 .HasColumnType("timestamp without time zone")

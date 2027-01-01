@@ -31,13 +31,13 @@ public static class AuditEndpoints
         string? action,
         string? search,
         IdentityDbContext dbContext,
-        OperationsDbContext operationsDbContext,
+        BusinessReferenceResolver referenceResolver,
         CancellationToken cancellationToken)
     {
         var request = new AuditHistoryQuery(page ?? 1, pageSize ?? 50, from, to, actorId, entityType, action, search);
         var safePage = Math.Clamp(request.Page, 1, 10_000);
         var safePageSize = Math.Clamp(request.PageSize, 1, 100);
-        var query = ApplyFilters(dbContext.AuditLogs.AsNoTracking(), request);
+        var query = ApplyFilters(dbContext, request);
         var total = await query.CountAsync(cancellationToken);
         var auditEvents = await query
             .OrderByDescending(value => value.CreatedAt)
@@ -45,21 +45,26 @@ public static class AuditEndpoints
             .Skip((safePage - 1) * safePageSize)
             .Take(safePageSize)
             .ToListAsync(cancellationToken);
-        var operationNumbers = await GetOperationNumbersAsync(auditEvents, operationsDbContext, cancellationToken);
-        var rows = auditEvents
-            .Select(value => ToResponse(value, operationNumbers.GetValueOrDefault(value.EntityId)))
-            .ToList();
+        var resolved = await referenceResolver.ResolveBatchAsync(
+            auditEvents.Select(value => (value.EntityType, value.EntityId)),
+            cancellationToken);
+        var rows = new List<AuditEventResponse>(auditEvents.Count);
+        foreach (var value in auditEvents)
+        {
+            var hit = resolved.GetValueOrDefault((value.EntityType, value.EntityId));
+            rows.Add(await ToResponseAsync(value, hit?.Code, referenceResolver, cancellationToken));
+        }
 
         return Results.Ok(new PagedResult<AuditEventResponse>(rows, safePage, safePageSize, total));
     }
 
-    private static async Task<IResult> GetAsync(Guid id, IdentityDbContext dbContext, OperationsDbContext operationsDbContext, CancellationToken cancellationToken)
+    private static async Task<IResult> GetAsync(Guid id, IdentityDbContext dbContext, BusinessReferenceResolver referenceResolver, CancellationToken cancellationToken)
     {
         var entry = await dbContext.AuditLogs.AsNoTracking().SingleOrDefaultAsync(value => value.Id == id, cancellationToken);
         if (entry is null) return Results.NotFound();
 
-        var operationNumbers = await GetOperationNumbersAsync([entry], operationsDbContext, cancellationToken);
-        return Results.Ok(ToResponse(entry, operationNumbers.GetValueOrDefault(entry.EntityId)));
+        var hit = await referenceResolver.ResolveAsync(entry.EntityType, entry.EntityId, cancellationToken);
+        return Results.Ok(await ToResponseAsync(entry, hit?.Code, referenceResolver, cancellationToken));
     }
 
     private static async Task<IResult> GetNavigationReferenceAsync(
@@ -80,44 +85,54 @@ public static class AuditEndpoints
         return Results.Ok(new AuditNavigationReferenceResponse(destination.Route, navigationReferences.Issue(currentUser.UserId.Value, destination, entry.EntityId)));
     }
 
-    private static IQueryable<AuditLog> ApplyFilters(IQueryable<AuditLog> query, AuditHistoryQuery request)
+    private static IQueryable<AuditLog> ApplyFilters(IdentityDbContext dbContext, AuditHistoryQuery request)
     {
+        var query = dbContext.AuditLogs.AsNoTracking();
+        if (!string.IsNullOrWhiteSpace(request.Search))
+        {
+            var escapedTerm = request.Search.Trim()
+                .Replace("\\", "\\\\", StringComparison.Ordinal)
+                .Replace("%", "\\%", StringComparison.Ordinal)
+                .Replace("_", "\\_", StringComparison.Ordinal);
+            var pattern = $"%{escapedTerm}%";
+            query = dbContext.AuditLogs.FromSqlInterpolated($"""
+                SELECT *
+                FROM identity.audit_logs
+                WHERE entity_type ILIKE {pattern}
+                   OR action ILIKE {pattern}
+                   OR COALESCE(actor_name, '') ILIKE {pattern}
+                   OR COALESCE(changed_fields::text, '') ILIKE {pattern}
+                """).AsNoTracking();
+        }
+
         if (request.From is { } from) query = query.Where(value => value.CreatedAt >= from);
         if (request.To is { } to) query = query.Where(value => value.CreatedAt <= to);
         if (request.ActorId is { } actorId) query = query.Where(value => value.UserId == actorId);
         if (!string.IsNullOrWhiteSpace(request.EntityType)) query = query.Where(value => value.EntityType == request.EntityType.Trim());
         if (!string.IsNullOrWhiteSpace(request.Action)) query = query.Where(value => value.Action == request.Action.Trim());
-        if (!string.IsNullOrWhiteSpace(request.Search))
-        {
-            var term = request.Search.Trim().ToLower();
-            query = query.Where(value => value.EntityType.ToLower().Contains(term) || value.Action.ToLower().Contains(term) || (value.ActorName ?? string.Empty).ToLower().Contains(term) || (value.ChangedFields ?? string.Empty).ToLower().Contains(term));
-        }
 
         return query;
     }
 
-    private static async Task<IReadOnlyDictionary<Guid, string>> GetOperationNumbersAsync(
-        IReadOnlyCollection<AuditLog> auditEvents,
-        OperationsDbContext operationsDbContext,
+    private static async Task<AuditEventResponse> ToResponseAsync(
+        AuditLog value,
+        string? businessReference,
+        BusinessReferenceResolver referenceResolver,
         CancellationToken cancellationToken)
     {
-        var operationIds = auditEvents
-            .Where(value => value.EntityType.Equals("Operation", StringComparison.OrdinalIgnoreCase))
-            .Select(value => value.EntityId)
-            .Distinct()
-            .ToArray();
-        if (operationIds.Length == 0) return new Dictionary<Guid, string>();
-
-        return await operationsDbContext.OperationLogs
-            .AsNoTracking()
-            .Where(value => operationIds.Contains(value.Id))
-            .Select(value => new { value.Id, value.OperationNumber })
-            .ToDictionaryAsync(value => value.Id, value => value.OperationNumber, cancellationToken);
-    }
-
-    private static AuditEventResponse ToResponse(AuditLog value, string? businessReference = null)
-    {
         var presentation = AuditEventPresentation.From(value, businessReference);
+        var summary = await referenceResolver.RewriteSyntheticTokensAsync(presentation.Summary, cancellationToken) ?? presentation.Summary;
+        var recordName = await referenceResolver.RewriteSyntheticTokensAsync(presentation.RecordName, cancellationToken) ?? presentation.RecordName;
+        var changes = new List<AuditChange>(presentation.Changes.Count);
+        foreach (var change in presentation.Changes)
+        {
+            changes.Add(change with
+            {
+                Before = await referenceResolver.RewriteSyntheticTokensAsync(change.Before, cancellationToken),
+                After = await referenceResolver.RewriteSyntheticTokensAsync(change.After, cancellationToken)
+            });
+        }
+
         return new(
             value.Id,
             value.EntityType,
@@ -131,22 +146,23 @@ public static class AuditEndpoints
             value.StockDeltaApplied,
             value.ChangedFields,
             SectionFor(value.EntityType),
-            presentation.Summary,
-            presentation.RecordName,
-            presentation.Changes);
+            summary,
+            recordName,
+            changes);
     }
 
     private static string SectionFor(string entityType) => entityType switch
     {
         "User" => "admin",
-        "Category" or "Brand" or "Product" or "Sku" => "catalog",
+        "Category" or "Brand" or "Product" or "Sku" or "ProductSku" => "catalog",
         "Merchant" or "Representative" => "crm",
-        "StockBalance" or "InventoryReceipt" => "inventory",
-        "Operation" => "operations",
-        "PaymentLog" or "PaymentSubLog" or "CashRecord" or "FinancialAdjustment" => "payments",
+        "StockBalance" or "InventoryReceipt" or "Inventory" => "inventory",
+        "Operation" or "OperationCorrection" or "OperationCorrectionProposal" => "operations",
+        "Payment" or "PaymentLog" or "PaymentSubLog" or "PaymentCollection" or "CashRecord" or "FinancialAdjustment" => "payments",
+        "FinanceAccount" or "FinanceExpense" or "CLevelWithdrawal" or "CLevelWithdrawalRepayment" or "FinanceTransfer" or "FinanceOpeningBalance" or "FinanceLedgerEntry" => "finance",
         "SupplyShipment" => "supply",
         "Stocktake" => "stocktakes",
-        "Notification" => "notifications",
+        "Notification" or "MerchantExpiryRecall" => "notifications",
         "ShopifyWebhookEvent" or "Shopify" => "integrations",
         "Export" or "Reports" => "reports",
         _ => "dashboard"

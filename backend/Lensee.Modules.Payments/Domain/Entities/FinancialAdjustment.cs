@@ -5,6 +5,7 @@ namespace Lensee.Modules.Payments.Data;
 public partial class FinancialAdjustment
 {
     public Guid Id { get; set; }
+    public string Reference { get; set; } = null!;
 
     public Guid MerchantId { get; set; }
 

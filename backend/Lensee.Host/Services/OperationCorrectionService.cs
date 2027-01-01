@@ -30,6 +30,7 @@ public sealed class OperationCorrectionService
     private readonly IdentityDbContext _identity;
     private readonly SharedDbContext _shared;
     private readonly StockLedgerService _ledger;
+    private readonly MerchantAccountService _merchantAccounts;
     private readonly IClock _clock;
 
     public OperationCorrectionService(
@@ -39,6 +40,7 @@ public sealed class OperationCorrectionService
         IdentityDbContext identity,
         SharedDbContext shared,
         StockLedgerService ledger,
+        MerchantAccountService merchantAccounts,
         IClock clock)
     {
         _operations = operations;
@@ -47,6 +49,7 @@ public sealed class OperationCorrectionService
         _identity = identity;
         _shared = shared;
         _ledger = ledger;
+        _merchantAccounts = merchantAccounts;
         _clock = clock;
     }
 
@@ -431,9 +434,21 @@ public sealed class OperationCorrectionService
 
     private async Task ValidateSettlementCapAsync(OperationLog original, OperationCorrectionProposal proposal, MainPaymentLog? payment, CancellationToken cancellationToken)
     {
-        var settledAmount = payment is null
-            ? 0m
-            : await PaymentFinancialCapacity.FinalizedPaidValueAsync(_payments, payment, cancellationToken);
+        decimal settledAmount;
+        if (original.ClientId is { } merchantId)
+        {
+            var capacity = await _merchantAccounts.GetOperationCollectionCapacityAsync(merchantId, original.Id, cancellationToken);
+            settledAmount = capacity is null
+                ? (payment is null ? 0m : await PaymentFinancialCapacity.FinalizedPaidValueAsync(_payments, payment, cancellationToken))
+                : Math.Max(capacity.OriginalAmount - capacity.RemainingAmount, 0m);
+        }
+        else
+        {
+            settledAmount = payment is null
+                ? 0m
+                : await PaymentFinancialCapacity.FinalizedPaidValueAsync(_payments, payment, cancellationToken);
+        }
+
         if (settledAmount > 0m && (proposal.SettlementMethod is null || proposal.SettlementAmount is null))
         {
             throw new CorrectionBusinessException("A completed payment requires a CashRefund settlement before approval.", 422);
@@ -444,8 +459,24 @@ public sealed class OperationCorrectionService
         decimal remaining;
         if (proposal.SettlementMethod == CashRefund)
         {
-            if (payment is null) throw new CorrectionBusinessException("Cash settlement requires an active payment log.", 409);
-            remaining = await PaymentFinancialCapacity.CashRefundCapacityAsync(_payments, payment, null, cancellationToken);
+            if (original.ClientId is { } refundMerchantId)
+            {
+                var snapshot = await _merchantAccounts.GetSnapshotAsync(refundMerchantId, cancellationToken);
+                var pendingRefunds = await _payments.FinancialAdjustments.AsNoTracking()
+                    .Where(value => value.MerchantId == refundMerchantId &&
+                        value.AdjustmentType == CashRefund &&
+                        (value.Status == "PendingAdminApproval" || value.Status == "Approved"))
+                    .SumAsync(value => (decimal?)value.Amount, cancellationToken) ?? 0m;
+                var accountRefundable = Math.Max(Math.Max(settledAmount, snapshot?.CreditAvailable ?? 0m) - pendingRefunds, 0m);
+                remaining = payment is not null
+                    ? Math.Max(accountRefundable, await PaymentFinancialCapacity.CashRefundCapacityAsync(_payments, payment, null, cancellationToken))
+                    : accountRefundable;
+            }
+            else
+            {
+                if (payment is null) throw new CorrectionBusinessException("Cash settlement requires an active payment log.", 409);
+                remaining = await PaymentFinancialCapacity.CashRefundCapacityAsync(_payments, payment, null, cancellationToken);
+            }
         }
         else
         {
@@ -465,17 +496,16 @@ public sealed class OperationCorrectionService
         {
             if (original.ClientId is null)
                 throw new CorrectionBusinessException("OtherPayments corrections require an explicit OtherPayments refund; they cannot write a merchant adjustment.", 422);
-            if (payment is null) throw new CorrectionBusinessException("Cash settlement requires an active payment log.", 409);
             var adjustment = new FinancialAdjustment
             {
                 Id = Guid.NewGuid(),
                 MerchantId = original.ClientId.Value,
                 OperationId = original.Id,
-                PaymentLogId = payment.Id,
+                PaymentLogId = null,
                 AdjustmentType = CashRefund,
                 Amount = proposal.SettlementAmount.Value,
                 Status = "Approved",
-                Notes = $"Approved correction {proposal.Id:N} for operation {original.OperationNumber}.",
+                Notes = $"Approved correction {proposal.ProposalNumber} for operation {original.OperationNumber}.",
                 CreatedBy = reviewerId,
                 CreatedAt = now,
                 ReviewedBy = reviewerId,
@@ -577,7 +607,7 @@ public sealed class OperationCorrectionService
         return new OperationLog
         {
             Id = id,
-            OperationNumber = $"OP-{(recordKind == "Reversal" ? "REV" : "RPL")}-{id:N}"[..Math.Min(50, $"OP-{(recordKind == "Reversal" ? "REV" : "RPL")}-{id:N}".Length)],
+            OperationNumber = $"OP-{(recordKind == "Reversal" ? "REV" : "RPL")}-{now:yyyyMMddHHmmss}-{Random.Shared.Next(100, 999)}",
             OperationType = source.OperationType,
             Status = status,
             SourceLocationId = source.SourceLocationId,
@@ -610,6 +640,12 @@ public sealed class OperationCorrectionService
                 SkuId = line.SkuId,
                 ProductNameSnapshot = line.ProductNameSnapshot,
                 SkuCodeSnapshot = line.SkuCodeSnapshot,
+                ProductIdSnapshot = line.ProductIdSnapshot,
+                ProductTypeSnapshot = line.ProductTypeSnapshot,
+                ColorNameSnapshot = line.ColorNameSnapshot,
+                PowerSignSnapshot = line.PowerSignSnapshot,
+                PowerValueSnapshot = line.PowerValueSnapshot,
+                SizeSnapshot = line.SizeSnapshot,
                 MerchantNameSnapshot = line.MerchantNameSnapshot,
                 RepresentativeNameSnapshot = line.RepresentativeNameSnapshot,
                 Section = line.Section,

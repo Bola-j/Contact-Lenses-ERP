@@ -19,14 +19,18 @@ public sealed class DocumentRendererTests
     {
         var catalog = new ReportCatalog();
 
-        Assert.Equal(12, catalog.All.Count);
+        Assert.Equal(13, catalog.All.Count);
         Assert.True(catalog.TryGet("stock", out var stock));
         Assert.Equal(DocumentTemplateKind.Analytical, stock.Template);
         Assert.Equal([ExportFormat.Pdf, ExportFormat.Excel, ExportFormat.Csv], stock.Formats.OrderBy(value => value));
         Assert.Contains(DocumentLanguage.Bilingual, stock.Languages);
         Assert.True(catalog.TryGet("operation-bill", out var bill));
         Assert.Equal(DocumentTemplateKind.Transactional, bill.Template);
-        Assert.Equal([ExportFormat.Pdf], bill.Formats);
+        Assert.Equal([ExportFormat.Pdf, ExportFormat.Excel], bill.Formats.OrderBy(value => value));
+        Assert.True(catalog.TryGet("merchant-expiry-recalls", out var merchantExpiryRecalls));
+        Assert.Equal(DocumentTemplateKind.Analytical, merchantExpiryRecalls.Template);
+        Assert.Equal([ExportFormat.Pdf, ExportFormat.Excel, ExportFormat.Csv], merchantExpiryRecalls.Formats.OrderBy(value => value));
+        Assert.Contains(DocumentLanguage.Bilingual, merchantExpiryRecalls.Languages);
     }
 
     [Fact]

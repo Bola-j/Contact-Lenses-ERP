@@ -36,12 +36,14 @@ public static class OperationsEndpoints
     private const string ChangeOut = "ChangeOut";
     private const string ChangeIn = "ChangeIn";
     private const string CodChargeSettingKey = "operations.cod-charge.flat-egp";
+    private const string CodChargeDispositionSettingKey = "operations.cod-charge.disposition";
     private const string Draft = "Draft";
     private const string Reserved = "Reserved";
     private const string Shipped = "Shipped";
     private const string Dispatched = "Dispatched";
     private const string Delivered = "Delivered";
     private const string FailedDelivery = "FailedDelivery";
+    private const string AwaitingReturnReceipt = "AwaitingReturnReceipt";
     private const string Received = "Received";
     private const string Confirmed = "Confirmed";
     private const string Completed = "Completed";
@@ -60,6 +62,7 @@ public static class OperationsEndpoints
         WholesaleSale,
         RetailSale,
         Return,
+        Change,
         WriteOff
     };
 
@@ -85,16 +88,21 @@ public static class OperationsEndpoints
         group.MapPut("/cod-charge-settings", UpdateCodChargeSettingsAsync).RequireAuthorization("settings.write");
 
         group.MapGet("/replenishment", GetReplenishmentAsync).RequireAuthorization("operations.read");
+        group.MapGet("/replenishment/schedule", GetReplenishmentScheduleAsync).RequireAuthorization("settings.write");
+        group.MapPut("/replenishment/schedule", UpdateReplenishmentScheduleAsync).RequireAuthorization("settings.write");
         group.MapPost("/replenishment/reserve", ReserveReplenishmentAsync).RequireAuthorization("operations.write");
         group.MapPost("/replenishment/daily-reset", ReserveReplenishmentAsync).RequireAuthorization("operations.write");
         group.MapGet("/", ListOperationsAsync).RequireAuthorization("operations.read");
         group.MapGet("/{id:guid}", GetOperationAsync).RequireAuthorization("operations.read");
+        group.MapGet("/{id:guid}/cost-details", GetOperationCostDetailsAsync)
+            .RequireAuthorization("operations.read", "supply.costs.read");
         group.MapGet("/{id:guid}/lines", GetOperationLinesAsync).RequireAuthorization("operations.read");
         group.MapGet("/{id:guid}/allocations", GetOperationAllocationsAsync).RequireAuthorization("operations.read");
         group.MapGet("/{id:guid}/source-allocations", GetOperationSourceAllocationsAsync).RequireAuthorization("operations.read");
         group.MapGet("/source-sales/{sourceOperationId:guid}/lines", GetSourceSaleLinesAsync).RequireAuthorization("operations.read");
         group.MapGet("/{id:guid}/versions", GetOperationVersionsAsync).RequireAuthorization("operations.read");
         group.MapGet("/{id:guid}/editor", GetOperationEditorAsync).RequireAuthorization("operations.write");
+        group.MapGet("/{id:guid}/confirmation-preview", GetConfirmationPreviewAsync).RequireAuthorization("operations.write");
         group.MapGet("/batch-options/merchant", ListMerchantBatchOptionsAsync).RequireAuthorization("operations.write");
         group.MapPost("/", CreateOperationAsync).RequireAuthorization("operations.write");
         group.MapPut("/{id:guid}", UpdateOperationAsync).RequireAuthorization("operations.write");
@@ -110,6 +118,8 @@ public static class OperationsEndpoints
         group.MapPost("/{id:guid}/complete", CompleteWholesaleOperationAsync).RequireAuthorization("operations.write");
         group.MapPost("/{id:guid}/delivered", ReceiveOperationAsync).RequireAuthorization("operations.write");
         group.MapPost("/{id:guid}/failed-delivery", MarkFailedDeliveryAsync).RequireAuthorization("operations.write");
+        group.MapPost("/{id:guid}/request-return-receipt", RequestReturnReceiptAsync).RequireAuthorization("operations.write");
+        group.MapPost("/{id:guid}/receive-return", ReceiveReturnedDispatchAsync).RequireAuthorization("operations.write");
         group.MapPost("/{id:guid}/cancel", CancelOperationAsync).RequireAuthorization("operations.write");
         group.MapGet("/{id:guid}/corrections", GetCorrectionLineageAsync).RequireAuthorization("operations.read");
         group.MapPost("/{id:guid}/corrections", CreateCorrectionAsync).RequireAuthorization("operations.corrections.request");
@@ -126,63 +136,35 @@ public static class OperationsEndpoints
         Guid id,
         ReturnApprovalRequest request,
         OperationsDbContext operationsDbContext,
+        CatalogDbContext catalogDbContext,
+        InventoryDbContext inventoryDbContext,
         NotificationsDbContext notificationsDbContext,
         MerchantBatchHistoryService batchHistoryService,
         ICurrentUser currentUser,
         IClock clock,
+        IOptions<ShopifyOptions> shopifyOptions,
         IReturnWorkflowPersistenceService returnPersistence,
         CancellationToken cancellationToken)
     {
-        if (!IsOperationsAdministrator(currentUser)) return Results.Forbid();
-        if (string.IsNullOrWhiteSpace(request.Reason))
-            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Reason)] = ["Approval reason is required."] });
+        if (!IsOperationsAdministrator(currentUser) && !IsWarehouseClerk(currentUser)) return Results.Forbid();
         var operation = await operationsDbContext.OperationLogs
             .Include(value => value.OperationLines)
             .Include(value => value.ReturnApprovalLines)
             .SingleOrDefaultAsync(value => value.Id == id && !value.IsDeleted, cancellationToken);
         if (operation is null) return Results.NotFound();
-        if (operation.OperationType != Return) return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(operation.OperationType)] = ["Only returns require this workflow."] });
+        if (operation.OperationType is not (Return or Change)) return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(operation.OperationType)] = ["Only returns and changes require this workflow."] });
+        if (!IsOperationsAdministrator(currentUser) && !await CanMutateOperationAsync(currentUser, operation, inventoryDbContext, shopifyOptions.Value, "submit-approval", cancellationToken)) return Results.Forbid();
         if (operation.Status == PendingApproval) return Results.Ok(new { operationId = id, status = PendingApproval });
         if (operation.Status != Draft) return Results.Conflict(new { detail = "Only draft returns can be submitted for approval." });
         if (operation.CreatedBy != (currentUser.UserId ?? Guid.Empty) && !IsOperationsAdministrator(currentUser)) return Results.Forbid();
         var now = clock.EgyptNow;
         operation.Status = PendingApproval;
-        operation.ReturnSubmissionReason = request.Reason.Trim();
+        operation.ReturnSubmissionReason = NormalizeBlank(request.Reason);
         operation.ReturnSubmittedBy = currentUser.UserId;
         operation.ReturnSubmittedAt = now;
-        operation.ReturnApprovalReason = request.Reason.Trim();
-        operationsDbContext.ReturnApprovalLines.RemoveRange(operation.ReturnApprovalLines);
-        var varianceWarnings = await BuildMerchantSalesVarianceWarningsAsync(operation, operationsDbContext, batchHistoryService, cancellationToken);
-        foreach (var line in operation.OperationLines)
-        {
-            var lineWarnings = varianceWarnings.Where(value =>
-                value.SkuId == line.SkuId &&
-                value.LotNumber == NormalizeBlank(line.LotNumber) &&
-                value.ExpiryDate == line.ExpiryDate).ToList();
-            if (lineWarnings.Count == 0)
-            {
-                lineWarnings.Add(new MerchantSalesVarianceWarning(
-                    line.SkuId, line.SkuCodeSnapshot, line.ProductNameSnapshot, line.LotNumber, line.ExpiryDate,
-                    line.Quantity, 0, 0, 0, request.Reason.Trim(), line.PiecesPerPackSnapshot, "ApprovalRequired"));
-            }
-            foreach (var warning in lineWarnings)
-            {
-                operationsDbContext.ReturnApprovalLines.Add(new ReturnApprovalLine
-                {
-                    Id = Guid.NewGuid(),
-                    OperationId = operation.Id,
-                    OperationLineId = line.Id,
-                    SkuId = line.SkuId,
-                    RequestedQuantity = line.Quantity,
-                    EligibleQuantity = warning.AlertType == "ApprovalRequired" ? null : Math.Max(0, warning.SoldQuantity - warning.ReturnedQuantity),
-                    BatchName = line.LotNumber,
-                    ExpiryDate = line.ExpiryDate,
-                    MismatchType = warning.AlertType,
-                    Detail = warning.Message,
-                    CreatedAt = now
-                });
-            }
-        }
+        operation.ReturnApprovalReason = NormalizeBlank(request.Reason);
+        var varianceWarnings = await BuildMerchantSalesVarianceWarningsAsync(operation, operationsDbContext, catalogDbContext, batchHistoryService, cancellationToken);
+        await ReplaceReturnApprovalLinesAsync(operation, operationsDbContext, catalogDbContext, varianceWarnings, NormalizeBlank(request.Reason) ?? "Submitted for approval.", now, cancellationToken);
         await returnPersistence.SaveAsync(operationsDbContext, cancellationToken);
         await NotifyReturnWorkflowAsync(notificationsDbContext, operation, PendingApproval, now, cancellationToken);
         return Results.Ok(new { operationId = id, status = operation.Status });
@@ -192,25 +174,42 @@ public static class OperationsEndpoints
         Guid id,
         ReturnApprovalRequest request,
         OperationsDbContext operationsDbContext,
+        CatalogDbContext catalogDbContext,
+        MerchantBatchHistoryService batchHistoryService,
         NotificationsDbContext notificationsDbContext,
         ICurrentUser currentUser,
         IClock clock,
+        IAuditLogWriter auditLogWriter,
         IReturnWorkflowPersistenceService returnPersistence,
         CancellationToken cancellationToken)
     {
         if (!IsOperationsAdministrator(currentUser)) return Results.Forbid();
-        if (string.IsNullOrWhiteSpace(request.Reason))
-            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Reason)] = ["Approval reason is required."] });
-        var operation = await operationsDbContext.OperationLogs.SingleOrDefaultAsync(value => value.Id == id && !value.IsDeleted, cancellationToken);
+        var operation = await operationsDbContext.OperationLogs
+            .Include(value => value.OperationLines)
+            .Include(value => value.ReturnApprovalLines)
+            .SingleOrDefaultAsync(value => value.Id == id && !value.IsDeleted, cancellationToken);
         if (operation is null) return Results.NotFound();
-        if (operation.OperationType != Return) return Results.BadRequest();
+        if (operation.OperationType is not (Return or Change)) return Results.BadRequest();
         if (operation.Status == Approved) return Results.Ok(new { operationId = id, status = Approved });
         if (operation.Status != PendingApproval) return Results.Conflict(new { detail = "Only pending returns can be approved." });
+        var warnings = await BuildMerchantSalesVarianceWarningsAsync(operation, operationsDbContext, catalogDbContext, batchHistoryService, cancellationToken);
+        if (warnings.Count > 0 && request.AcknowledgeSalesVariance != true)
+            return Results.Conflict(CreateMerchantSalesVarianceGate(warnings, canBypass: true));
+        if (warnings.Count > 0 && string.IsNullOrWhiteSpace(request.Reason))
+            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Reason)] = ["An exception reason is required."] });
         operation.Status = Approved;
-        operation.ReturnApprovalReason = request.Reason.Trim();
+        operation.ReturnApprovalReason = NormalizeBlank(request.Reason);
         operation.ReturnApprovedBy = currentUser.UserId;
         operation.ReturnApprovedAt = clock.EgyptNow;
+        await ReplaceReturnApprovalLinesAsync(operation, operationsDbContext, catalogDbContext, warnings, NormalizeBlank(request.Reason) ?? "Approved after review.", operation.ReturnApprovedAt.Value, cancellationToken);
         await returnPersistence.SaveAsync(operationsDbContext, cancellationToken);
+        await auditLogWriter.WriteAsync("Operation", operation.Id, "ApproveReturn", new
+        {
+            operation.OperationType,
+            AcknowledgeSalesVariance = request.AcknowledgeSalesVariance == true,
+            DiscrepancyReason = NormalizeBlank(request.Reason),
+            Warnings = warnings
+        }, cancellationToken: cancellationToken);
         await NotifyReturnWorkflowAsync(notificationsDbContext, operation, Approved, clock.EgyptNow, cancellationToken);
         return Results.Ok(new { operationId = id, status = operation.Status });
     }
@@ -354,6 +353,7 @@ public static class OperationsEndpoints
         CatalogDbContext catalogDbContext,
         OperationsDbContext operationsDbContext,
         ICurrentUser currentUser,
+        Guid? productId,
         bool? paged,
         int? page,
         int? pageSize,
@@ -365,9 +365,24 @@ public static class OperationsEndpoints
         }
 
         var request = new PageRequest(page ?? 1, pageSize ?? 50);
-        var result = await BuildReplenishmentRowsAsync(inventoryDbContext, catalogDbContext, operationsDbContext, currentUser, null, null, paged == true ? request : null, cancellationToken);
+        var result = await BuildReplenishmentRowsAsync(inventoryDbContext, catalogDbContext, operationsDbContext, currentUser, null, null, paged == true ? request : null, cancellationToken, productId);
         if (paged != true) return Results.Ok(result.Rows);
         return Results.Ok(new PagedResult<ReplenishmentRowResponse>(result.Rows, request.Page, request.PageSize, result.Total));
+    }
+
+    private static async Task<IResult> GetReplenishmentScheduleAsync(SharedDbContext db, CancellationToken cancellationToken) =>
+        Results.Ok(new { enabled = await ReplenishmentScheduleSettings.IsEnabledAsync(db, cancellationToken) });
+
+    private static async Task<IResult> UpdateReplenishmentScheduleAsync(
+        ReplenishmentScheduleRequest request, SharedDbContext db, IClock clock, CancellationToken cancellationToken)
+    {
+        if (request.Enabled is not { } enabled)
+        {
+            return Results.BadRequest();
+        }
+
+        await ReplenishmentScheduleSettings.SetEnabledAsync(db, enabled, clock.EgyptNow, cancellationToken);
+        return Results.Ok(new { enabled });
     }
 
     private static async Task<IResult> ReserveReplenishmentAsync(
@@ -401,6 +416,7 @@ public static class OperationsEndpoints
         string? search,
         string? operationType,
         string? status,
+        string? salesChannel,
         Guid? sourceLocationId,
         Guid? destinationLocationId,
         DateTime? createdFrom,
@@ -410,6 +426,7 @@ public static class OperationsEndpoints
         PaymentsDbContext paymentsDbContext,
         CrmDbContext crmDbContext,
         IdentityDbContext identityDbContext,
+        MerchantAccountService merchantAccountService,
         ICurrentUser currentUser,
         IOptions<ShopifyOptions> shopifyOptions,
         CancellationToken cancellationToken)
@@ -421,6 +438,11 @@ public static class OperationsEndpoints
             .Include(operation => operation.ShopifyOrderLink)
             .Where(operation => !operation.IsDeleted)
             .AsQueryable();
+        if (!string.IsNullOrWhiteSpace(salesChannel))
+        {
+            var normalizedChannel = salesChannel.Trim();
+            query = query.Where(operation => operation.SalesChannel == normalizedChannel);
+        }
 
         if (includeCompleted == false)
         {
@@ -449,18 +471,38 @@ public static class OperationsEndpoints
             var term = search.Trim();
             var pattern = $"%{term}%";
             var paymentOperationIds = await paymentsDbContext.MainPaymentLogs.AsNoTracking()
-                .Where(payment => !payment.IsDeleted && (EF.Functions.ILike(payment.Notes ?? "", pattern) || EF.Functions.ILike(payment.PaymentMethod, pattern)))
+                .Where(payment => !payment.IsDeleted && (
+                    EF.Functions.ILike(payment.Reference, pattern) ||
+                    EF.Functions.ILike(payment.Notes ?? "", pattern) ||
+                    EF.Functions.ILike(payment.PaymentMethod ?? "", pattern)))
                 .Select(payment => payment.OperationId)
                 .ToListAsync(cancellationToken);
             paymentOperationIds.AddRange(await paymentsDbContext.InstallmentSubLogs.AsNoTracking()
-                .Where(sub => EF.Functions.ILike(sub.TransactionReference ?? "", pattern))
+                .Where(sub => EF.Functions.ILike(sub.Reference, pattern) || EF.Functions.ILike(sub.TransactionReference ?? "", pattern))
                 .Select(sub => sub.MainLog.OperationId)
                 .ToListAsync(cancellationToken));
             paymentOperationIds.AddRange(await paymentsDbContext.CashRecords.AsNoTracking()
-                .Where(record => EF.Functions.ILike(record.TransactionReference ?? "", pattern))
+                .Where(record => EF.Functions.ILike(record.Reference, pattern) || EF.Functions.ILike(record.TransactionReference ?? "", pattern))
                 .Where(record => record.OperationId.HasValue)
                 .Select(record => record.OperationId!.Value)
                 .ToListAsync(cancellationToken));
+            paymentOperationIds.AddRange(await paymentsDbContext.MerchantAccountCollectionDrafts.AsNoTracking()
+                .Where(draft => draft.SourceOperationId.HasValue && (
+                    EF.Functions.ILike(draft.Reference, pattern) ||
+                    EF.Functions.ILike(draft.TransactionReference ?? "", pattern)))
+                .Select(draft => draft.SourceOperationId!.Value)
+                .ToListAsync(cancellationToken));
+            paymentOperationIds.AddRange(await paymentsDbContext.FinancialAdjustments.AsNoTracking()
+                .Where(adjustment => adjustment.OperationId.HasValue && (
+                    EF.Functions.ILike(adjustment.Reference, pattern) ||
+                    EF.Functions.ILike(adjustment.RefundTransactionReference ?? "", pattern)))
+                .Select(adjustment => adjustment.OperationId!.Value)
+                .ToListAsync(cancellationToken));
+            var resolvedPaymentReference = await PaymentReferenceService.ResolveRecordAsync(paymentsDbContext, term, cancellationToken);
+            if (resolvedPaymentReference is not null)
+            {
+                paymentOperationIds.AddRange(await PaymentReferenceService.GetLinkedOperationIdsAsync(paymentsDbContext, resolvedPaymentReference, cancellationToken));
+            }
             paymentOperationIds.AddRange(await paymentsDbContext.MerchantAccountEntries.AsNoTracking()
                 .Where(entry => EF.Functions.ILike(entry.TransactionReference ?? "", pattern))
                 .Where(entry => entry.OperationId.HasValue)
@@ -505,11 +547,16 @@ public static class OperationsEndpoints
             .Where(line => pageIds.Contains(line.OperationId) && line.ExpiryDate == null)
             .Select(line => line.OperationId).Distinct().ToListAsync(cancellationToken);
         var allocationPending = allocationPendingIds.ToHashSet();
+        var changeWithReplacementIds = await operationsDbContext.OperationLines.AsNoTracking()
+            .Where(line => pageIds.Contains(line.OperationId) && line.Section == ChangeIn)
+            .Select(line => line.OperationId).Distinct().ToListAsync(cancellationToken);
+        var changeWithReplacements = changeWithReplacementIds.ToHashSet();
         var locationLookup = await LoadLocationLookupAsync(inventoryDbContext, operations, cancellationToken);
         var userLookup = await LoadUserLookupAsync(identityDbContext, operations, cancellationToken);
 
         return Results.Ok(new PagedResult<OperationListResponse>(
-            operations.Select(operation => ToListResponse(operation, locationLookup, userLookup, currentUser, allocationPending.Contains(operation.Id), shopifyOptions.Value)).ToList(),
+            operations.Select(operation =>
+                ToListResponse(operation, locationLookup, userLookup, currentUser, allocationPending.Contains(operation.Id), shopifyOptions.Value, changeWithReplacements.Contains(operation.Id))).ToList(),
             safePage,
             safePageSize,
             total));
@@ -523,6 +570,7 @@ public static class OperationsEndpoints
         InventoryDbContext inventoryDbContext,
         PaymentsDbContext paymentsDbContext,
         IdentityDbContext identityDbContext,
+        MerchantAccountService merchantAccountService,
         ICurrentUser currentUser,
         IOptions<ShopifyOptions> shopifyOptions,
         CancellationToken cancellationToken)
@@ -548,7 +596,8 @@ public static class OperationsEndpoints
             ? await operationsDbContext.OperationLines.AsNoTracking().AnyAsync(line => line.OperationId == id && line.ExpiryDate == null, cancellationToken)
             : IsAllocationPending(operation);
         var returnFinancialOutcome = await GetReturnFinancialOutcomeAsync(operation, operationsDbContext, paymentsDbContext, cancellationToken);
-        return Results.Ok(ToDetailResponse(operation, locationLookup, userLookup, wearCycles, currentUser, includeCollections != false, allocationPending, returnFinancialOutcome, shopifyOptions.Value));
+        var sortedLines = includeCollections == false ? null : await OperationLineOrdering.SortAsync(operation.OperationLines, catalogDbContext, cancellationToken);
+        return Results.Ok(ToDetailResponse(operation, locationLookup, userLookup, wearCycles, currentUser, includeCollections != false, allocationPending, returnFinancialOutcome, shopifyOptions.Value, sortedLines));
     }
 
     private static async Task<IResult> GetOperationLinesAsync(Guid id, int? page, int? pageSize, OperationsDbContext operationsDbContext, CatalogDbContext catalogDbContext, InventoryDbContext inventoryDbContext, ICurrentUser currentUser, IOptions<ShopifyOptions> shopifyOptions, CancellationToken cancellationToken)
@@ -558,16 +607,98 @@ public static class OperationsEndpoints
         if (!CanReadOperation(currentUser, operation, shopifyOptions.Value)) return Results.Forbid();
         var request = new PageRequest(page ?? 1, pageSize ?? 50);
         var query = operationsDbContext.OperationLines.AsNoTracking().Where(line => line.OperationId == id);
-        var total = await query.CountAsync(cancellationToken);
-        var entities = await query.OrderBy(line => line.Id).Skip(request.Skip).Take(request.PageSize).ToListAsync(cancellationToken);
+        var sorted = await OperationLineOrdering.SortAsync(await query.ToListAsync(cancellationToken), catalogDbContext, cancellationToken);
+        var total = sorted.Count;
+        var entities = sorted.Skip(request.Skip).Take(request.PageSize).ToList();
         var wearCycles = await LoadWearCyclesBySkuAsync(catalogDbContext, entities, cancellationToken);
+        var skuIds = entities.Select(line => line.SkuId).Distinct().ToArray();
+        var sellModes = await catalogDbContext.Skus.AsNoTracking()
+            .Where(sku => skuIds.Contains(sku.Id))
+            .Select(sku => new SkuDisplayAttributes(sku.Id, sku.Product.SellMode, sku.Product.ProductType,
+                sku.ColorName, sku.PowerSign, sku.PowerValue, sku.Size))
+            .ToDictionaryAsync(sku => sku.Id, cancellationToken);
         var rows = entities.Select(line =>
         {
             wearCycles.TryGetValue(line.SkuId, out var wearCycle);
-            return ToLineResponse(line, wearCycle);
+            var attributes = sellModes.GetValueOrDefault(line.SkuId);
+            return ToLineResponse(line, wearCycle) with
+            {
+                SellMode = attributes?.SellMode,
+                ProductType = line.ProductTypeSnapshot ?? attributes?.ProductType,
+                ColorName = line.ColorNameSnapshot ?? attributes?.ColorName,
+                PowerSign = line.PowerSignSnapshot ?? attributes?.PowerSign,
+                PowerValue = line.PowerValueSnapshot ?? attributes?.PowerValue,
+                Size = line.SizeSnapshot ?? attributes?.Size
+            };
         }).ToList();
         return Results.Ok(new PagedResult<OperationLineResponse>(rows, request.Page, request.PageSize, total));
     }
+
+    private static async Task<IResult> GetOperationCostDetailsAsync(
+        Guid id,
+        OperationsDbContext operationsDbContext,
+        ICurrentUser currentUser,
+        IOptions<ShopifyOptions> shopifyOptions,
+        CancellationToken cancellationToken)
+    {
+        var operation = await operationsDbContext.OperationLogs.AsNoTracking()
+            .Include(value => value.OperationLines)
+            .Include(value => value.InventoryReceiptHeader)
+            .FirstOrDefaultAsync(value => value.Id == id && !value.IsDeleted, cancellationToken);
+        if (operation is null) return Results.NotFound();
+        if (!CanReadOperation(currentUser, operation, shopifyOptions.Value)) return Results.Forbid();
+        if (operation.OperationLines.Count == 0)
+            return Results.Ok(new OperationCostDetailsResponse("Unavailable", null));
+
+        if (operation.OperationType != InventoryReceipt)
+            return Results.Ok(new OperationCostDetailsResponse("Unavailable", null));
+
+        if (operation.InventoryReceiptHeader?.SupplyReceivingSessionId is not { } sessionId)
+            return Results.Ok(new OperationCostDetailsResponse("Unavailable", null));
+
+        var receivingSession = await operationsDbContext.SupplyReceivingSessions.AsNoTracking()
+            .Include(value => value.Lines)
+                .ThenInclude(value => value.ShipmentLine)
+            .FirstOrDefaultAsync(value => value.Id == sessionId && value.InventoryReceiptOperationId == operation.Id && value.Status == "Confirmed", cancellationToken);
+        if (receivingSession is null || receivingSession.Lines.Count != operation.OperationLines.Count)
+            return Results.Ok(new OperationCostDetailsResponse("Unavailable", null));
+
+        var unmatchedReceivingLines = receivingSession.Lines.ToList();
+        decimal landedCostTotal = 0m;
+        foreach (var operationLine in operation.OperationLines)
+        {
+            var candidates = unmatchedReceivingLines.Where(receivingLine =>
+                receivingLine.ShipmentLine.SkuId == operationLine.SkuId &&
+                receivingLine.ReceivedQuantity == operationLine.Quantity &&
+                SameSupplyUnit(receivingLine.QuantityUnit, receivingLine.ShipmentLine.QuantityUnit) &&
+                string.Equals(NormalizeSupplyLot(receivingLine.LotNumber, receivingLine.ShipmentLine.LotNumber), NormalizeSupplyLot(operationLine.LotNumber, null), StringComparison.Ordinal) &&
+                (receivingLine.ExpiryDate ?? receivingLine.ShipmentLine.ExpiryDate) == operationLine.ExpiryDate)
+                .ToList();
+            if (candidates.Count != 1)
+                return Results.Ok(new OperationCostDetailsResponse("Unavailable", null));
+
+            var matchedReceivingLine = candidates[0];
+            unmatchedReceivingLines.Remove(matchedReceivingLine);
+            landedCostTotal += matchedReceivingLine.ReceivedQuantity * matchedReceivingLine.ShipmentLine.LandedUnitCost;
+        }
+
+        return unmatchedReceivingLines.Count == 0
+            ? Results.Ok(new OperationCostDetailsResponse("Available", landedCostTotal))
+            : Results.Ok(new OperationCostDetailsResponse("Unavailable", null));
+    }
+
+    private static bool SameSupplyUnit(string? left, string? right) => NormalizeSupplyUnit(left) is { } normalized && normalized == NormalizeSupplyUnit(right);
+
+    private static string? NormalizeSupplyUnit(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "pack" or "packs" => "packs",
+        "piece" or "pieces" => "pieces",
+        _ => null
+    };
+
+    private static string? NormalizeSupplyLot(string? preferred, string? fallback) => string.IsNullOrWhiteSpace(preferred)
+        ? (string.IsNullOrWhiteSpace(fallback) ? null : fallback.Trim())
+        : preferred.Trim();
 
     private static async Task<IResult> GetOperationVersionsAsync(Guid id, int? page, int? pageSize, OperationsDbContext dbContext, InventoryDbContext inventoryDbContext, IdentityDbContext identityDbContext, ICurrentUser currentUser, IOptions<ShopifyOptions> shopifyOptions, CancellationToken cancellationToken)
     {
@@ -600,13 +731,13 @@ public static class OperationsEndpoints
         return Results.Ok(new PagedResult<OperationAllocationResponse>(rows.Skip(request.Skip).Take(request.PageSize).ToList(), request.Page, request.PageSize, rows.Count));
     }
 
-    private static async Task<IResult> GetOperationEditorAsync(Guid id, OperationsDbContext dbContext, ICurrentUser currentUser, IOptions<ShopifyOptions> shopifyOptions, CancellationToken cancellationToken)
+    private static async Task<IResult> GetOperationEditorAsync(Guid id, OperationsDbContext dbContext, CatalogDbContext catalogDbContext, ICurrentUser currentUser, IOptions<ShopifyOptions> shopifyOptions, CancellationToken cancellationToken)
     {
         var operation = await dbContext.OperationLogs.AsNoTracking().Include(value => value.OperationLines).Include(value => value.InventoryReceiptHeader).Include(value => value.ShopifyOrderLink).FirstOrDefaultAsync(value => value.Id == id && !value.IsDeleted, cancellationToken);
         if (operation is null) return Results.NotFound();
         if (!CanReadOperation(currentUser, operation, shopifyOptions.Value)) return Results.Forbid();
-        var lines = operation.OperationLines
-            .OrderBy(value => value.Id)
+        var sortedLines = await OperationLineOrdering.SortAsync(operation.OperationLines, catalogDbContext, cancellationToken);
+        var lines = sortedLines
             .Select(line => new OperationEditorLineResponse(
                 line.Id,
                 line.SkuId,
@@ -640,7 +771,7 @@ public static class OperationsEndpoints
             operation.InventoryReceiptHeader is null ? null : new ReceiptResponse(operation.InventoryReceiptHeader.SupplierName, operation.InventoryReceiptHeader.InvoiceNumber),
             operation.SalesChannel, operation.BuyerPhone,
             lines.Count,
-            lines, operation.FinanceAccountId, operation.ExternalReference, operation.ReturnReferenceOperationId));
+            lines, operation.FinanceAccountId, operation.ExternalReference, operation.ReturnReferenceOperationId, operation.MerchantExpiryRecallId));
     }
 
     private static async Task<IResult> ListMerchantBatchOptionsAsync(
@@ -697,7 +828,8 @@ public static class OperationsEndpoints
             .FirstOrDefaultAsync(value => value.Key == CodChargeSettingKey, cancellationToken);
         var amount = setting is not null && decimal.TryParse(setting.Value, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed)
             ? parsed : (decimal?)null;
-        return Results.Ok(new CodChargeSettingsResponse(amount.HasValue, amount));
+        var dispositionSetting = await sharedDbContext.SystemSettings.AsNoTracking().FirstOrDefaultAsync(value => value.Key == CodChargeDispositionSettingKey, cancellationToken);
+        return Results.Ok(new CodChargeSettingsResponse(amount.HasValue, amount, NormalizeCodChargeDisposition(dispositionSetting?.Value) ?? "CompanyRetained"));
     }
 
     private static async Task<IResult> UpdateCodChargeSettingsAsync(
@@ -709,11 +841,15 @@ public static class OperationsEndpoints
         CancellationToken cancellationToken)
     {
         var actorId = currentUser.UserId;
-        var isPrimaryAdmin = actorId is { } id && await identityDbContext.Users.AsNoTracking()
-            .AnyAsync(user => user.Id == id && user.IsActive && user.Role == LenseeRoles.Admin && user.IsPrimaryAdmin, cancellationToken);
-        if (!isPrimaryAdmin) return Results.Forbid();
+        var canConfigureCod = actorId is { } id && await identityDbContext.Users.AsNoTracking()
+            .AnyAsync(user => user.Id == id && user.IsActive &&
+                ((user.Role == LenseeRoles.Admin && user.IsPrimaryAdmin) || user.Role == LenseeRoles.ERPAdmin), cancellationToken);
+        if (!canConfigureCod) return Results.Forbid();
         if (request.FlatAmount is < 0m || request.FlatAmount is { } amount && decimal.Round(amount, 2) != amount)
             return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.FlatAmount)] = ["COD charge must be zero or greater and use no more than two decimal places."] });
+        var requestedDisposition = NormalizeCodChargeDisposition(request.Disposition);
+        if (requestedDisposition is null)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Disposition)] = ["Choose CompanyRetained or CourierPassThrough."] });
 
         var setting = await sharedDbContext.SystemSettings.SingleOrDefaultAsync(value => value.Key == CodChargeSettingKey, cancellationToken);
         if (request.FlatAmount is null)
@@ -730,8 +866,12 @@ public static class OperationsEndpoints
             setting.Description = "Default flat COD charge in EGP for online sale orders.";
             setting.UpdatedAt = clock.EgyptNow;
         }
+        var dispositionSetting = await sharedDbContext.SystemSettings.SingleOrDefaultAsync(value => value.Key == CodChargeDispositionSettingKey, cancellationToken);
+        if (dispositionSetting is null)
+            sharedDbContext.SystemSettings.Add(new SystemSetting { Key = CodChargeDispositionSettingKey, Value = requestedDisposition, Description = "Destination of the COD charge for online sale orders.", UpdatedAt = clock.EgyptNow });
+        else { dispositionSetting.Value = requestedDisposition; dispositionSetting.Description = "Destination of the COD charge for online sale orders."; dispositionSetting.UpdatedAt = clock.EgyptNow; }
         await sharedDbContext.SaveChangesAsync(cancellationToken);
-        return Results.Ok(new CodChargeSettingsResponse(request.FlatAmount.HasValue, request.FlatAmount));
+        return Results.Ok(new CodChargeSettingsResponse(request.FlatAmount.HasValue, request.FlatAmount, requestedDisposition));
     }
 
     private static async Task<CodChargeResolution> ResolveDraftCodChargeAsync(
@@ -747,25 +887,32 @@ public static class OperationsEndpoints
         if (!onlineCod)
         {
             if (request.CodCharge is > 0m || !string.IsNullOrWhiteSpace(request.CodChargeOverrideReason))
-                return new CodChargeResolution(0m, null, "A COD charge can be set only for an online COD order.");
-            return new CodChargeResolution(0m, null, null);
+                return new CodChargeResolution(0m, null, null, "A COD charge can be set only for an online COD order.");
+            return new CodChargeResolution(0m, null, null, null);
         }
 
         var overrideReason = TrimToNull(request.CodChargeOverrideReason);
         if (overrideReason is not null || request.CodCharge.HasValue)
         {
             if (LenseeRoles.Normalize(currentUser.Role) is not (LenseeRoles.Admin or LenseeRoles.ERPAdmin))
-                return new CodChargeResolution(0m, null, "Only an Operations administrator may set an order-specific COD charge override.");
+                return new CodChargeResolution(0m, null, null, "Only an Operations administrator may set an order-specific COD charge override.");
             if (overrideReason is null || request.CodCharge is not { } overrideAmount || overrideAmount < 0m || decimal.Round(overrideAmount, 2) != overrideAmount)
-                return new CodChargeResolution(0m, null, "A non-negative COD override amount with at most two decimal places is required with the override reason.");
-            return new CodChargeResolution(overrideAmount, overrideReason, null);
+                return new CodChargeResolution(0m, null, null, "A non-negative COD override amount with at most two decimal places is required with the override reason.");
+            return new CodChargeResolution(overrideAmount, overrideReason, await ResolveCodChargeDispositionAsync(sharedDbContext, cancellationToken), null);
         }
 
         var setting = await sharedDbContext.SystemSettings.AsNoTracking().FirstOrDefaultAsync(value => value.Key == CodChargeSettingKey, cancellationToken);
         if (setting is not null && decimal.TryParse(setting.Value, NumberStyles.Number, CultureInfo.InvariantCulture, out var configured))
-            return new CodChargeResolution(configured, null, null);
-        return new CodChargeResolution(0m, null, null);
+            return new CodChargeResolution(configured, null, await ResolveCodChargeDispositionAsync(sharedDbContext, cancellationToken), null);
+        return new CodChargeResolution(0m, null, await ResolveCodChargeDispositionAsync(sharedDbContext, cancellationToken), null);
     }
+
+    private static async Task<string> ResolveCodChargeDispositionAsync(SharedDbContext sharedDbContext, CancellationToken cancellationToken)
+    {
+        var setting = await sharedDbContext.SystemSettings.AsNoTracking().FirstOrDefaultAsync(value => value.Key == CodChargeDispositionSettingKey, cancellationToken);
+        return NormalizeCodChargeDisposition(setting?.Value) ?? "CompanyRetained";
+    }
+    private static string? NormalizeCodChargeDisposition(string? value) => value?.Trim() switch { "CompanyRetained" => "CompanyRetained", "CourierPassThrough" => "CourierPassThrough", _ => null };
 
     private static IResult? ValidateCodChargeAtConfirmation(OperationLog operation)
     {
@@ -838,6 +985,7 @@ public static class OperationsEndpoints
             ShippingAddress = TrimToNull(request.ShippingAddress),
             DeliveryFee = request.DeliveryFee ?? 0,
             CodCharge = codChargeResolution.Amount,
+            CodChargeDisposition = codChargeResolution.Disposition,
             CodChargeOverrideReason = codChargeResolution.OverrideReason,
             BuyerContactVerified = request.BuyerContactVerified == true,
             ExternalPaymentProvider = TrimToNull(request.ExternalPaymentProvider),
@@ -878,7 +1026,7 @@ public static class OperationsEndpoints
             await operationsDbContext.SaveChangesAsync(cancellationToken);
             if (operation.OperationType == RetailSale)
             {
-                await EnsureRetailDraftPaymentLogAsync(operation, paymentsDbContext, currentUser.UserId ?? Guid.Empty, now, cancellationToken);
+                await EnsureRetailDraftPaymentLogAsync(operation, paymentsDbContext, returnPersistence, currentUser.UserId ?? Guid.Empty, now, cancellationToken);
             }
             await auditLogWriter.WriteAsync(
                 "Operation",
@@ -892,31 +1040,50 @@ public static class OperationsEndpoints
         var userLookup = await LoadUserLookupAsync(identityDbContext, [created!], cancellationToken);
         var wearCycles = await LoadWearCyclesBySkuAsync(catalogDbContext, created!.OperationLines, cancellationToken);
 
-        return Results.Created($"/api/v1/operations/{operation.Id}", ToDetailResponse(created!, locationLookup, userLookup, wearCycles, currentUser));
+        var sortedLines = await OperationLineOrdering.SortAsync(created!.OperationLines, catalogDbContext, cancellationToken);
+        return Results.Created($"/api/v1/operations/{operation.Id}", ToDetailResponse(created!, locationLookup, userLookup, wearCycles, currentUser, sortedLines: sortedLines));
     }
 
     private static async Task EnsureRetailDraftPaymentLogAsync(
         OperationLog operation,
         PaymentsDbContext paymentsDbContext,
+        IReturnWorkflowPersistenceService returnPersistence,
         Guid userId,
         DateTime now,
         CancellationToken cancellationToken)
     {
         if (operation.OperationType != RetailSale || operation.Status is not (Draft or Completed)) return;
+
+        var log = await paymentsDbContext.MainPaymentLogs
+            .FirstOrDefaultAsync(value => value.OperationId == operation.Id && !value.IsDeleted, cancellationToken);
+
+        // Model A: Merchant operations settle exclusively via the Merchant Account ledger
+        // and must never create MainPaymentLog rows. If an anonymous retail draft was edited
+        // to attach a merchant, clean up its unpaid draft-created MainPaymentLog.
+        if (operation.ClientId.HasValue)
+        {
+            if (log is not null && log.AmountPaid == 0m && log.PendingAmount == 0m)
+            {
+                log.IsDeleted = true;
+                log.LastModifiedBy = userId;
+                log.LastModifiedAt = now;
+                await returnPersistence.SaveAsync(paymentsDbContext, cancellationToken);
+            }
+            return;
+        }
+
         var isOnlineCod = IsOnlineSale(operation) &&
                           (string.Equals(operation.PaymentStatus, "DueOnDelivery", StringComparison.OrdinalIgnoreCase) ||
                            string.Equals(operation.PaymentMethod, "CashHandToHand", StringComparison.OrdinalIgnoreCase));
         var total = operation.OperationLines.Sum(line => line.LineTotal) + (isOnlineCod ? operation.CodCharge : 0m);
-        var log = await paymentsDbContext.MainPaymentLogs
-            .FirstOrDefaultAsync(value => value.OperationId == operation.Id && !value.IsDeleted, cancellationToken);
         if (log is null)
         {
             paymentsDbContext.MainPaymentLogs.Add(new MainPaymentLog
             {
                 Id = Guid.NewGuid(),
                 OperationId = operation.Id,
-                MerchantId = operation.ClientId,
-                Scope = operation.ClientId.HasValue ? "MerchantAccount" : "OtherPayments",
+                MerchantId = null,
+                Scope = "OtherPayments",
                 TotalAmount = total,
                 AmountPaid = 0m,
                 PaymentMethod = operation.PaymentMethod,
@@ -932,10 +1099,7 @@ public static class OperationsEndpoints
         }
         else
         {
-            // Draft edits can update the expected amount and intended track,
-            // but must never create a second payment work item or record money.
-            log.MerchantId = operation.ClientId;
-            log.Scope = operation.ClientId.HasValue ? "MerchantAccount" : "OtherPayments";
+            // Draft edits can update the expected amount, but must never create a second payment work item or record money.
             log.TotalAmount = total;
             log.PaymentMethod = operation.PaymentMethod;
             log.LastModifiedBy = userId;
@@ -965,7 +1129,7 @@ public static class OperationsEndpoints
         {
             return Results.NotFound();
         }
-        if (operation.OperationType is Change or Reserve)
+        if (operation.OperationType == Reserve)
             return Results.Json(new { code = "operation-type-retired", detail = "Historical Change and representative-reserve operations are read-only." }, statusCode: StatusCodes.Status410Gone);
         if (operation.Status != Draft)
         {
@@ -1023,34 +1187,54 @@ public static class OperationsEndpoints
                     return;
                 }
 
-                operation.OperationType = NormalizeOperationType(request.OperationType);
-                operation.ExternalReference = NormalizeOperationReference(request.ExternalReference);
-                operation.SourceLocationId = request.SourceLocationId;
-                operation.DestinationLocationId = request.DestinationLocationId;
-                operation.ClientId = validation.CorrectionSource?.ClientId ?? validation.Merchant?.Id;
-                operation.ClientName = validation.CorrectionSource?.ClientName ?? validation.Merchant?.BusinessName ?? TrimToNull(request.BuyerName);
-                operation.BuyerPhone = validation.CorrectionSource?.BuyerPhone ?? TrimToNull(request.BuyerPhone);
-                operation.SalesChannel = NormalizeSalesChannel(request.SalesChannel);
-                operation.ShippingAddress = TrimToNull(request.ShippingAddress);
-                operation.DeliveryFee = request.DeliveryFee ?? 0;
-                operation.CodCharge = codChargeResolution.Amount;
-                operation.CodChargeOverrideReason = codChargeResolution.OverrideReason;
-                operation.BuyerContactVerified = request.BuyerContactVerified == true;
-                operation.ExternalPaymentProvider = TrimToNull(request.ExternalPaymentProvider);
-                operation.ExternalPaymentReference = TrimToNull(request.ExternalPaymentReference);
-                operation.ExternalPaymentVerified = request.ExternalPaymentVerified == true;
-                operation.PaymentStatus = NormalizePaymentStatus(request.PaymentStatus);
-                operation.ReturnReferenceOperationId = request.ReturnReferenceOperationId;
-                operation.RepresentativeId = validation.Representative?.Id;
-                operation.PaymentMethod = validation.CorrectionSource?.PaymentMethod ?? NormalizeStoredPaymentMethod(request.PaymentMethod);
-                operation.FinanceAccountId = null;
-                operation.Notes = request.Notes;
+                var isRecallExchangeDraft = operation.OperationType == Change && operation.MerchantExpiryRecallId.HasValue;
+                List<OperationLine>? preservedRecallReturnedLines = null;
+                List<OperationLineSourceAllocation>? preservedRecallAllocations = null;
+                if (isRecallExchangeDraft)
+                {
+                    preservedRecallReturnedLines = await operationsDbContext.OperationLines.AsNoTracking()
+                        .Where(line => line.OperationId == operation.Id && line.Section == ChangeOut)
+                        .ToListAsync(cancellationToken);
+                    var returnedIds = preservedRecallReturnedLines.Select(line => line.Id).ToArray();
+                    preservedRecallAllocations = returnedIds.Length == 0
+                        ? []
+                        : await operationsDbContext.OperationLineSourceAllocations.AsNoTracking()
+                            .Where(allocation => returnedIds.Contains(allocation.TargetOperationLineId))
+                            .ToListAsync(cancellationToken);
+                    operation.Notes = request.Notes;
+                }
+                else
+                {
+                    operation.OperationType = NormalizeOperationType(request.OperationType);
+                    operation.ExternalReference = NormalizeOperationReference(request.ExternalReference);
+                    operation.SourceLocationId = request.SourceLocationId;
+                    operation.DestinationLocationId = request.DestinationLocationId;
+                    operation.ClientId = validation.CorrectionSource?.ClientId ?? validation.Merchant?.Id;
+                    operation.ClientName = validation.CorrectionSource?.ClientName ?? validation.Merchant?.BusinessName ?? TrimToNull(request.BuyerName);
+                    operation.BuyerPhone = validation.CorrectionSource?.BuyerPhone ?? TrimToNull(request.BuyerPhone);
+                    operation.SalesChannel = NormalizeSalesChannel(request.SalesChannel);
+                    operation.ShippingAddress = TrimToNull(request.ShippingAddress);
+                    operation.DeliveryFee = request.DeliveryFee ?? 0;
+                    operation.CodCharge = codChargeResolution.Amount;
+                    operation.CodChargeDisposition = codChargeResolution.Disposition;
+                    operation.CodChargeOverrideReason = codChargeResolution.OverrideReason;
+                    operation.BuyerContactVerified = request.BuyerContactVerified == true;
+                    operation.ExternalPaymentProvider = TrimToNull(request.ExternalPaymentProvider);
+                    operation.ExternalPaymentReference = TrimToNull(request.ExternalPaymentReference);
+                    operation.ExternalPaymentVerified = request.ExternalPaymentVerified == true;
+                    operation.PaymentStatus = NormalizePaymentStatus(request.PaymentStatus);
+                    operation.ReturnReferenceOperationId = request.ReturnReferenceOperationId;
+                    operation.RepresentativeId = validation.Representative?.Id;
+                    operation.PaymentMethod = validation.CorrectionSource?.PaymentMethod ?? NormalizeStoredPaymentMethod(request.PaymentMethod);
+                    operation.FinanceAccountId = null;
+                    operation.Notes = request.Notes;
+                }
                 // Editing a return changes the facts that were assessed for approval.
                 // Clear the previous line-level assessment before replacing the
                 // operation lines; otherwise the tracked approval rows still point
                 // at lines removed by ReplaceOperationLinesAsync and PostgreSQL can
                 // reject the aggregate save with a generic DbUpdateException.
-                if (operation.OperationType == Return && operation.ReturnApprovalLines.Count > 0)
+                if (operation.OperationType is Return or Change && operation.ReturnApprovalLines.Count > 0)
                 {
                     operationsDbContext.ReturnApprovalLines.RemoveRange(operation.ReturnApprovalLines);
                     operation.ReturnApprovalLines.Clear();
@@ -1065,15 +1249,83 @@ public static class OperationsEndpoints
                     operation.ReturnRejectedAt = null;
                 }
                 await ReplaceOperationLinesAsync(operationsDbContext, operation, cancellationToken);
-                AddLines(operation, validation.SkusById, request.Lines, validation.Merchant, validation.Representative);
-                operationsDbContext.OperationLines.AddRange(operation.OperationLines);
-                AddSourceAllocations(operationsDbContext, operation, request.Lines, clock.EgyptNow);
+                if (isRecallExchangeDraft && preservedRecallReturnedLines is not null && preservedRecallAllocations is not null)
+                {
+                    operation.OperationLines.Clear();
+                    var lineIdMap = new Dictionary<Guid, Guid>();
+                    foreach (var oldLine in preservedRecallReturnedLines)
+                    {
+                        var newId = Guid.NewGuid();
+                        lineIdMap[oldLine.Id] = newId;
+                        operation.OperationLines.Add(new OperationLine
+                        {
+                            Id = newId,
+                            OperationId = operation.Id,
+                            SkuId = oldLine.SkuId,
+                            ProductNameSnapshot = oldLine.ProductNameSnapshot,
+                            SkuCodeSnapshot = oldLine.SkuCodeSnapshot,
+                            ProductIdSnapshot = oldLine.ProductIdSnapshot,
+                            ProductTypeSnapshot = oldLine.ProductTypeSnapshot,
+                            ColorNameSnapshot = oldLine.ColorNameSnapshot,
+                            PowerSignSnapshot = oldLine.PowerSignSnapshot,
+                            PowerValueSnapshot = oldLine.PowerValueSnapshot,
+                            SizeSnapshot = oldLine.SizeSnapshot,
+                            MerchantNameSnapshot = oldLine.MerchantNameSnapshot,
+                            RepresentativeNameSnapshot = oldLine.RepresentativeNameSnapshot,
+                            Section = ChangeOut,
+                            Quantity = oldLine.Quantity,
+                            EntryMode = oldLine.EntryMode,
+                            PiecesPerPackSnapshot = oldLine.PiecesPerPackSnapshot,
+                            BonusQuantity = 0,
+                            UnitPrice = 0m,
+                            LineTotal = 0m,
+                            NormalQuantity = oldLine.NormalQuantity,
+                            ExceptionQuantity = oldLine.ExceptionQuantity,
+                            NormalValue = 0m,
+                            ExceptionValue = 0m,
+                            LotNumber = oldLine.LotNumber,
+                            ExpiryDate = oldLine.ExpiryDate,
+                            LineNotes = oldLine.LineNotes
+                        });
+                    }
+                    var replacementRequests = request.Lines
+                        .Where(line => NormalizeLineSection(Change, line.Section) == ChangeIn)
+                        .Select(line => line with { UnitPrice = 0m })
+                        .ToList();
+                    AddLines(operation, validation.SkusById, replacementRequests, validation.Merchant, validation.Representative);
+                    operationsDbContext.OperationLines.AddRange(operation.OperationLines);
+                    foreach (var oldAlloc in preservedRecallAllocations)
+                    {
+                        if (!lineIdMap.TryGetValue(oldAlloc.TargetOperationLineId, out var newTargetId)) continue;
+                        operationsDbContext.OperationLineSourceAllocations.Add(new OperationLineSourceAllocation
+                        {
+                            Id = Guid.NewGuid(),
+                            TargetOperationLineId = newTargetId,
+                            SourceOperationId = oldAlloc.SourceOperationId,
+                            SourceOperationLineId = oldAlloc.SourceOperationLineId,
+                            SkuId = oldAlloc.SkuId,
+                            SourceBatchId = oldAlloc.SourceBatchId,
+                            SourceOpenedPieceLotId = oldAlloc.SourceOpenedPieceLotId,
+                            EntryMode = oldAlloc.EntryMode,
+                            LotNumber = oldAlloc.LotNumber,
+                            ExpiryDate = oldAlloc.ExpiryDate,
+                            Quantity = oldAlloc.Quantity,
+                            CreatedAt = oldAlloc.CreatedAt
+                        });
+                    }
+                }
+                else
+                {
+                    AddLines(operation, validation.SkusById, request.Lines, validation.Merchant, validation.Representative);
+                    operationsDbContext.OperationLines.AddRange(operation.OperationLines);
+                    AddSourceAllocations(operationsDbContext, operation, request.Lines, clock.EgyptNow);
+                }
                 await SaveChangesIgnoringStaleDeletedOperationLinesAsync(operationsDbContext, cancellationToken);
                 await AddVersionAsync(operationsDbContext, operation, "Draft update", currentUser.UserId ?? Guid.Empty, CreateSnapshot(operation), clock.EgyptNow, cancellationToken);
                 await SaveChangesIgnoringStaleDeletedOperationLinesAsync(operationsDbContext, cancellationToken);
                 if (operation.OperationType == RetailSale)
                 {
-                    await EnsureRetailDraftPaymentLogAsync(operation, paymentsDbContext, currentUser.UserId ?? Guid.Empty, clock.EgyptNow, cancellationToken);
+                    await EnsureRetailDraftPaymentLogAsync(operation, paymentsDbContext, returnPersistence, currentUser.UserId ?? Guid.Empty, clock.EgyptNow, cancellationToken);
                 }
                 await auditLogWriter.WriteAsync(
                     "Operation",
@@ -1223,8 +1475,7 @@ public static class OperationsEndpoints
                 ReferenceTitle = operation.OperationNumber,
                 TargetRole = role,
                 Channel = "InApp",
-                CreatedAt = now,
-                NotificationNumber = $"NOT-{id:N}".ToUpperInvariant()
+                CreatedAt = now
             });
         }
         await notifications.SaveChangesAsync(cancellationToken);
@@ -1290,8 +1541,7 @@ public static class OperationsEndpoints
                 TargetUserId = target.UserId,
                 TargetRole = target.Role,
                 Channel = "InApp",
-                CreatedAt = now,
-                NotificationNumber = $"NOT-{id:N}".ToUpperInvariant()
+                CreatedAt = now
             });
         }
 
@@ -1312,7 +1562,7 @@ public static class OperationsEndpoints
         foreach (var role in new[] { LenseeRoles.Admin, LenseeRoles.ERPAdmin, LenseeRoles.WarehouseClerk })
         {
             var id = Guid.NewGuid();
-            notifications.NotificationLogs.Add(new NotificationLog { Id = id, AlertType = "Replenishment", Message = stageMessage, ReferenceId = operation.Id, ReferenceType = "Operation", ReferenceCode = operation.OperationNumber, ReferenceTitle = operation.OperationNumber, ReferenceContextJson = System.Text.Json.JsonSerializer.Serialize(new { operation.Status }), TargetRole = role, Channel = "InApp", CreatedAt = now, NotificationNumber = $"NOT-{id:N}".ToUpperInvariant() });
+            notifications.NotificationLogs.Add(new NotificationLog { Id = id, AlertType = "Replenishment", Message = stageMessage, ReferenceId = operation.Id, ReferenceType = "Operation", ReferenceCode = operation.OperationNumber, ReferenceTitle = operation.OperationNumber, ReferenceContextJson = System.Text.Json.JsonSerializer.Serialize(new { operation.Status }), TargetRole = role, Channel = "InApp", CreatedAt = now });
         }
         await notifications.SaveChangesAsync(cancellationToken);
     }
@@ -1516,7 +1766,8 @@ public static class OperationsEndpoints
         var locationLookup = await LoadLocationLookupAsync(inventoryDbContext, [revised!], cancellationToken);
         var userLookup = await LoadUserLookupAsync(identityDbContext, [revised!], cancellationToken);
         var wearCycles = await LoadWearCyclesBySkuAsync(catalogDbContext, revised!.OperationLines, cancellationToken);
-        return Results.Ok(ToDetailResponse(revised!, locationLookup, userLookup, wearCycles, currentUser));
+        var sortedLines = await OperationLineOrdering.SortAsync(revised!.OperationLines, catalogDbContext, cancellationToken);
+        return Results.Ok(ToDetailResponse(revised!, locationLookup, userLookup, wearCycles, currentUser, sortedLines: sortedLines));
     }
 
     private static async Task<IResult> ConfirmOperationAsync(
@@ -1551,13 +1802,58 @@ public static class OperationsEndpoints
             {
                 return RetiredReserveResult();
             }
-            if (operation.Status != Draft && !(operation.OperationType == Return && operation.Status == Approved))
+            if (operation.Status != Draft && !((operation.OperationType is Return or Change) && operation.Status == Approved))
             {
                 return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(operation.Status)] = ["Only draft operations or approved returns can be confirmed."] });
             }
-            if (operation.OperationType == Return && operation.Status == Draft && operation.ClientId is null && !operation.OperationLines.Any(line => line.SourceAllocations.Count > 0))
+            if (operation.OperationType == Change)
             {
-                return Results.Conflict(new { code = "return-approval-submission-required", status = Draft, detail = "This unlinked retail/online return must be submitted by an Admin or ERPAdmin before physical confirmation." });
+                var changeLines = operation.OperationLines;
+                if (operation.PaymentMethod is not null || changeLines.Any(line => line.UnitPrice != 0m || line.LineTotal != 0m))
+                    return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(operation.OperationLines)] = ["Change operations are zero-value exchanges. Use a Return and Sale for any price difference."] });
+                if (!changeLines.Any(line => line.Section == ChangeIn))
+                    return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(operation.OperationLines)] = ["Add replacement lines on the Operations page before confirming an exchange."] });
+                var zeroValue = changeLines.All(line => line.UnitPrice == 0m && line.LineTotal == 0m);
+                if (zeroValue)
+                {
+                    int Pieces(OperationLine line) => line.EntryMode == "Pieces" ? line.Quantity :
+                        line.Quantity * (line.PiecesPerPackSnapshot ?? 0);
+                    if (changeLines.Any(line => line.EntryMode != "Pieces" && line.PiecesPerPackSnapshot is not > 0))
+                        return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(operation.OperationLines)] = ["Zero-value exchange lines must have a valid pack size before confirmation."] });
+
+                    var skuIds = changeLines.Select(line => line.SkuId).Distinct().ToArray();
+                    var skuProducts = await catalogDbContext.Skus.AsNoTracking()
+                        .Where(sku => skuIds.Contains(sku.Id))
+                        .Select(sku => new { sku.Id, sku.ProductId, sku.Product.Name })
+                        .ToDictionaryAsync(sku => sku.Id, cancellationToken);
+
+                    var returnedByProduct = changeLines
+                        .Where(line => line.Section == ChangeOut && skuProducts.ContainsKey(line.SkuId))
+                        .GroupBy(line => skuProducts[line.SkuId].ProductId)
+                        .ToDictionary(group => group.Key, group => group.Sum(Pieces));
+                    var replacementByProduct = changeLines
+                        .Where(line => line.Section == ChangeIn && skuProducts.ContainsKey(line.SkuId))
+                        .GroupBy(line => skuProducts[line.SkuId].ProductId)
+                        .ToDictionary(group => group.Key, group => group.Sum(Pieces));
+
+                    var productNames = skuProducts.Values
+                        .GroupBy(value => value.ProductId)
+                        .ToDictionary(group => group.Key, group => group.First().Name);
+
+                    var unexpectedProducts = replacementByProduct.Keys
+                        .Where(productId => !returnedByProduct.ContainsKey(productId))
+                        .Select(productId => productNames.GetValueOrDefault(productId) ?? productId.ToString())
+                        .ToList();
+                    if (unexpectedProducts.Count > 0)
+                        return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(operation.OperationLines)] = [$"Replacement SKUs must belong to the returned products: {string.Join(", ", unexpectedProducts)}."] });
+
+                    var mismatchedProducts = returnedByProduct
+                        .Where(pair => replacementByProduct.GetValueOrDefault(pair.Key) != pair.Value)
+                        .Select(pair => $"{productNames.GetValueOrDefault(pair.Key) ?? pair.Key.ToString()} (returned {pair.Value}, replaced {replacementByProduct.GetValueOrDefault(pair.Key)})")
+                        .ToList();
+                    if (mismatchedProducts.Count > 0)
+                        return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(operation.OperationLines)] = [$"Exchange returned and replacement quantities must match per product in physical pieces: {string.Join("; ", mismatchedProducts)}."] });
+                }
             }
             if (!await CanMutateOperationAsync(currentUser, operation, inventoryDbContext, shopifyOptions.Value, "confirm", cancellationToken))
             {
@@ -1573,17 +1869,29 @@ public static class OperationsEndpoints
             // obsolete lines or a different operation type.
             var requestedOperationType = operation.OperationType;
             IResult? confirmationConflict = null;
+            ReturnConfirmationLockSnapshot? returnConfirmationLockSnapshot = null;
             async Task<bool> LockDraftForConfirmationAsync()
             {
                 var lockedOperation = await LockAndLoadOperationAsync(operationsDbContext, id, cancellationToken);
                 if (lockedOperation is null ||
-                    (lockedOperation.Status != Draft && !(lockedOperation.OperationType == Return && lockedOperation.Status == Approved)) ||
+                    (lockedOperation.Status != Draft && !((lockedOperation.OperationType is Return or Change) && lockedOperation.Status == Approved)) ||
                     !string.Equals(lockedOperation.OperationType, requestedOperationType, StringComparison.Ordinal))
                 {
                     confirmationConflict = Results.Conflict(new
                     {
                         code = "transition-conflict",
                         detail = "The operation changed before confirmation could be applied. Reload and retry."
+                    });
+                    return false;
+                }
+
+                if (returnConfirmationLockSnapshot is not null &&
+                    !await MatchesReturnConfirmationLockSnapshotAsync(lockedOperation, returnConfirmationLockSnapshot, operationsDbContext, inventoryDbContext, cancellationToken))
+                {
+                    confirmationConflict = Results.Conflict(new
+                    {
+                        code = "transition-conflict",
+                        detail = "The return or exchange draft changed while its stock locks were being acquired. Reload and retry."
                     });
                     return false;
                 }
@@ -1609,43 +1917,35 @@ public static class OperationsEndpoints
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["request"] = ["Confirmation request is not valid JSON."] });
             }
 
-            // Return exceptions are operational acceptance exceptions, not an
-            // in-app finance approval. Any permitted return operator may record the
-            // required verbal authorization; settlement remains Finance-only.
-            var canBypassSalesVariance = operation.OperationType == Return || LenseeRoles.Normalize(currentUser.Role) is LenseeRoles.Admin or LenseeRoles.ERPAdmin;
+            // Mutation authorization has already checked the operator's scope.
+            // Returns and exchanges can be confirmed directly by that operator.
+            var canBypassSalesVariance = IsOperationsAdministrator(currentUser) ||
+                (operation.OperationType is Return or Change && IsWarehouseClerk(currentUser));
             var salesVarianceReason = NormalizeBlank(confirmationRequest.SalesVarianceReason);
             var verbalAuthorizer = NormalizeBlank(confirmationRequest.VerbalAuthorizer);
-            var salesVarianceOverrideRequested = canBypassSalesVariance &&
-                confirmationRequest.AcknowledgeSalesVariance == true &&
-                salesVarianceReason is { Length: > 0 and <= 500 } &&
-                verbalAuthorizer is { Length: > 0 and <= 255 };
-
-            // New returns are manually entered and have no source-line allocation.
-            // They must therefore pass the explicit Operations approval workflow
-            // before physical confirmation, regardless of their entered amount.
-            var hasExplicitReturnException = operation.OperationType == Return;
+            if (salesVarianceReason is { Length: > 500 })
+                return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(confirmationRequest.SalesVarianceReason)] = ["Discrepancy reason must be 500 characters or fewer."] });
 
             IReadOnlyList<MerchantSalesVarianceWarning> salesVarianceWarnings = [];
+            IReadOnlyList<MerchantSalesVarianceWarning> confirmedVarianceWarnings = [];
             if (operation.OperationType is Return or Change)
             {
-                salesVarianceWarnings = await BuildMerchantSalesVarianceWarningsAsync(operation, operationsDbContext, batchHistoryService, cancellationToken);
-                if (operation.OperationType == Return &&
-                    (salesVarianceWarnings.Count > 0 || hasExplicitReturnException) &&
-                    operation.Status == Draft &&
-                    !salesVarianceOverrideRequested)
+                salesVarianceWarnings = await BuildMerchantSalesVarianceWarningsAsync(operation, operationsDbContext, catalogDbContext, batchHistoryService, cancellationToken);
+                confirmedVarianceWarnings = salesVarianceWarnings;
+                if (operation.Status == Draft && !canBypassSalesVariance)
                 {
                     return Results.Conflict(new
                     {
                         code = "return-approval-submission-required",
                         status = Draft,
-                        detail = "This return has exceptions and must be submitted for Admin or ERPAdmin approval before physical confirmation."
+                        detail = "This return or change must be submitted for Admin or ERPAdmin approval before physical confirmation."
                     });
                 }
 
-                if ((salesVarianceWarnings.Count > 0 || hasExplicitReturnException) &&
-                    operation.Status == Draft &&
-                    !salesVarianceOverrideRequested)
-                    return Results.Conflict(CreateMerchantSalesVarianceGate(salesVarianceWarnings, canBypassSalesVariance));
+                if (operation.OperationType is Return or Change && operation.Status == Draft && canBypassSalesVariance && salesVarianceWarnings.Count > 0 && confirmationRequest.AcknowledgeSalesVariance != true)
+                    return Results.Conflict(CreateMerchantSalesVarianceGate(salesVarianceWarnings, canBypass: true));
+                if (confirmationRequest.AcknowledgeSalesVariance == true && salesVarianceReason is null)
+                    return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(confirmationRequest.SalesVarianceReason)] = ["An exception reason is required."] });
             }
 
             var now = clock.EgyptNow;
@@ -1660,9 +1960,11 @@ public static class OperationsEndpoints
                     operation.OperationType,
                     operation.Status,
                     SalesVarianceBypassed = salesVarianceBypassed,
-                    SalesVarianceReason = salesVarianceBypassed ? salesVarianceReason : null,
-                    VerbalAuthorizer = salesVarianceBypassed ? verbalAuthorizer : null,
-                    SalesVarianceOverrideRole = salesVarianceBypassed ? LenseeRoles.Normalize(currentUser.Role) : null
+                    SalesVarianceAcknowledged = (operation.OperationType is Return or Change) && confirmationRequest.AcknowledgeSalesVariance == true,
+                    SalesVarianceWarnings = confirmedVarianceWarnings,
+                    SalesVarianceReason = (operation.OperationType is Return or Change) ? salesVarianceReason : null,
+                    VerbalAuthorizer = verbalAuthorizer,
+                    SalesVarianceOverrideRole = (operation.OperationType is Return or Change) && (salesVarianceBypassed || salesVarianceReason is not null) ? LenseeRoles.Normalize(currentUser.Role) : null
                 },
                 cancellationToken: cancellationToken);
             if (operation.OperationType == InventoryReceipt)
@@ -1760,7 +2062,7 @@ public static class OperationsEndpoints
                             operation.Status = Completed;
                             if (operation.ClientId is { } merchantId)
                                 await merchantAccountService.PostSaleAsync(merchantId, operation.Id, operation.OperationLines.Sum(line => line.LineTotal), userId, now, "Retail checkout.", cancellationToken);
-                            await EnsureRetailDraftPaymentLogAsync(operation, paymentsDbContext, userId, now, cancellationToken);
+                            await EnsureRetailDraftPaymentLogAsync(operation, paymentsDbContext, returnPersistence, userId, now, cancellationToken);
                             await PaymentsEndpoints.CreatePaymentArtifactsForCompletedSaleAsync(operation, paymentsDbContext, identityDbContext, merchantAccountService, null, userId, now, cancellationToken);
                             await AddVersionAsync(operationsDbContext, operation, "Completed retail checkout", userId, CreateSnapshot(operation, allocations), now, cancellationToken);
                         }
@@ -1783,54 +2085,48 @@ public static class OperationsEndpoints
                 {
                     await ExecuteInventoryOperationTransactionAsync(inventoryDbContext, operationsDbContext, paymentsDbContext, identityDbContext, async () =>
                     {
+                        returnConfirmationLockSnapshot = await AcquireReturnConfirmationStockLocksAsync(operation, operationsDbContext, inventoryDbContext, ledgerService, cancellationToken);
                         if (!await LockDraftForConfirmationAsync()) return;
-                        await AcquireMerchantReturnLocksAsync(operation, operationsDbContext, cancellationToken);
-                        var lockedWarnings = await BuildMerchantSalesVarianceWarningsAsync(operation, operationsDbContext, batchHistoryService, cancellationToken);
-                        if ((lockedWarnings.Count > 0 || hasExplicitReturnException) && operation.Status != Approved)
+                        await AcquireMerchantReturnLocksAsync(operation, operationsDbContext, catalogDbContext, cancellationToken);
+                        await EnforceSourceAllocationCapsAsync(operation, operationsDbContext, inventoryDbContext, cancellationToken);
+                        var lockedWarnings = await BuildMerchantSalesVarianceWarningsAsync(operation, operationsDbContext, catalogDbContext, batchHistoryService, cancellationToken);
+                        confirmedVarianceWarnings = lockedWarnings;
+                        if (operation.Status == Approved && !ReturnApprovalWarningsMatch(lockedWarnings, operation.ReturnApprovalLines))
                         {
-                            confirmationConflict = Results.Conflict(new { code = "return-approval-submission-required", status = Draft, detail = "The return changed and now requires Admin or ERPAdmin approval before physical confirmation." });
+                            operation.Status = PendingApproval;
+                            operation.ReturnApprovedBy = null;
+                            operation.ReturnApprovedAt = null;
+                            operation.ReturnApprovalReason = null;
+                            await ReplaceReturnApprovalLinesAsync(operation, operationsDbContext, catalogDbContext, lockedWarnings,
+                                "The physical-piece discrepancy changed after approval; review it again.", clock.EgyptNow, cancellationToken);
+                            await returnPersistence.SaveAsync(operationsDbContext, cancellationToken);
+                            await NotifyReturnWorkflowAsync(notificationsDbContext, operation, PendingApproval, clock.EgyptNow, cancellationToken);
+                            confirmationConflict = Results.Conflict(new { code = "return-approval-refresh-required", status = PendingApproval, detail = "The physical-piece discrepancy changed after approval. An Admin or ERPAdmin must review it again." });
                             return;
                         }
-                        salesVarianceBypassed = (lockedWarnings.Count > 0 || hasExplicitReturnException) && salesVarianceOverrideRequested;
-                        await PopulateReturnValueSplitAsync(operation, operationsDbContext, returnPersistence, cancellationToken);
-                        operation.ReturnExceptionReason = salesVarianceBypassed ? salesVarianceReason : null;
-                        operation.ReturnVerbalAuthorizer = salesVarianceBypassed ? verbalAuthorizer : null;
+                        if (operation.Status == Draft && !canBypassSalesVariance)
+                        {
+                            confirmationConflict = Results.Conflict(new { code = "return-approval-submission-required", status = Draft, detail = "This return or change must be submitted for Admin or ERPAdmin approval before physical confirmation." });
+                            return;
+                        }
+                        salesVarianceBypassed = operation.Status == Draft && lockedWarnings.Count > 0 && confirmationRequest.AcknowledgeSalesVariance == true;
+                        await PopulateReturnValueSplitAsync(operation, lockedWarnings, operationsDbContext, returnPersistence, cancellationToken);
+                        operation.ReturnExceptionReason = salesVarianceBypassed || salesVarianceReason is not null ? salesVarianceReason : null;
+                        operation.ReturnVerbalAuthorizer = verbalAuthorizer;
                         operation.ReturnNormalValue = operation.OperationLines.Sum(line => line.NormalValue);
                         operation.ReturnExceptionValue = operation.OperationLines.Sum(line => line.ExceptionValue);
                         foreach (var line in operation.OperationLines)
                         {
-                            if (string.IsNullOrWhiteSpace(line.LotNumber) && line.ExpiryDate is { } returnExpiry)
-                                line.LotNumber = $"return-{returnExpiry.ToString("MMMyy", CultureInfo.InvariantCulture)}".ToLowerInvariant();
                             var disposition = NormalizeReturnDisposition(line.ReturnDisposition);
                             if (line.EntryMode == "Pieces")
                             {
-                                if (disposition == "WriteOff")
-                                {
-                                    line.WriteOffReason = "CustomerReturnDisposition";
-                                    line.WriteOffReasonText = NormalizeBlank(line.LineNotes) ?? "Returned goods were marked for write-off.";
-                                    continue;
-                                }
+                                // Physical returns are received first. Expiry remains on the
+                                // batch and is enforced by stock allocation. Write-offs are
+                                // separate employee operations.
                                 await ledgerService.ReceiveReturnPiecesAsync(operation.SourceLocationId!.Value, line.SkuId, line.Quantity, userId, line.LotNumber, line.ExpiryDate, line.LineNotes, operation.Id, cancellationToken);
                                 continue;
                             }
-                            if (line.ExpiryDate is { } expiry && expiry < DateOnly.FromDateTime(now))
-                            {
-                                disposition = "WriteOff";
-                                line.WriteOffReason = "ExpiredMerchantReturn";
-                                line.WriteOffReasonText = "Expired merchant return was received and written off in the same operation.";
-                                line.ReturnDisposition = disposition;
-                                await ledgerService.ReceiveReturnAndWriteOffAsync(
-                                    operation.SourceLocationId!.Value,
-                                    line.SkuId,
-                                    line.Quantity,
-                                    userId,
-                                    line.LotNumber,
-                                    line.ExpiryDate,
-                                    line.LineNotes,
-                                    operation.Id,
-                                    cancellationToken);
-                            }
-                            else if (disposition == "Sellable")
+                            if (disposition != "Quarantine")
                             {
                                 await ledgerService.ReceiveReturnAsync(
                                     operation.SourceLocationId!.Value,
@@ -1846,14 +2142,6 @@ public static class OperationsEndpoints
                             else if (disposition == "Quarantine")
                             {
                                 await ledgerService.ReceiveQuarantinedReturnAsync(
-                                    operation.SourceLocationId!.Value, line.SkuId, line.Quantity, userId,
-                                    line.LotNumber, line.ExpiryDate, line.LineNotes, operation.Id, cancellationToken);
-                            }
-                            else
-                            {
-                                line.WriteOffReason = "CustomerReturnDisposition";
-                                line.WriteOffReasonText = NormalizeBlank(line.LineNotes) ?? "Returned goods were marked for write-off.";
-                                await ledgerService.ReceiveReturnAndWriteOffAsync(
                                     operation.SourceLocationId!.Value, line.SkuId, line.Quantity, userId,
                                     line.LotNumber, line.ExpiryDate, line.LineNotes, operation.Id, cancellationToken);
                             }
@@ -1886,10 +2174,6 @@ public static class OperationsEndpoints
                     await NotifyReturnWorkflowAsync(notificationsDbContext, operation, Confirmed, clock.EgyptNow, cancellationToken);
                 }
 
-                if (operation.MerchantExpiryRecallId is { } recallId)
-                {
-                    await recallService.SynchronizeResolvedNotificationAsync(recallId, cancellationToken);
-                }
             }
             else if (operation.OperationType == Change)
             {
@@ -1898,23 +2182,106 @@ public static class OperationsEndpoints
                 {
                     await ExecuteInventoryOperationTransactionAsync(inventoryDbContext, operationsDbContext, paymentsDbContext, identityDbContext, async () =>
                     {
+                        returnConfirmationLockSnapshot = await AcquireReturnConfirmationStockLocksAsync(operation, operationsDbContext, inventoryDbContext, ledgerService, cancellationToken);
                         if (!await LockDraftForConfirmationAsync()) return;
+                        await AcquireMerchantReturnLocksAsync(operation, operationsDbContext, catalogDbContext, cancellationToken);
                         await EnforceSourceAllocationCapsAsync(operation, operationsDbContext, inventoryDbContext, cancellationToken);
-                        await AcquireMerchantReturnLocksAsync(operation, operationsDbContext, cancellationToken);
-                        var lockedWarnings = await BuildMerchantSalesVarianceWarningsAsync(operation, operationsDbContext, batchHistoryService, cancellationToken);
-                        if (lockedWarnings.Count > 0 && !salesVarianceOverrideRequested)
+                        var lockedWarnings = await BuildMerchantSalesVarianceWarningsAsync(operation, operationsDbContext, catalogDbContext, batchHistoryService, cancellationToken);
+                        confirmedVarianceWarnings = lockedWarnings;
+                        if (operation.Status == Approved && !ReturnApprovalWarningsMatch(lockedWarnings, operation.ReturnApprovalLines))
                         {
-                            throw new MerchantSalesVarianceException(lockedWarnings);
+                            operation.Status = PendingApproval;
+                            operation.ReturnApprovedBy = null;
+                            operation.ReturnApprovedAt = null;
+                            operation.ReturnApprovalReason = null;
+                            await ReplaceReturnApprovalLinesAsync(operation, operationsDbContext, catalogDbContext, lockedWarnings,
+                                "The physical-piece discrepancy changed after approval; review it again.", clock.EgyptNow, cancellationToken);
+                            await returnPersistence.SaveAsync(operationsDbContext, cancellationToken);
+                            await NotifyReturnWorkflowAsync(notificationsDbContext, operation, PendingApproval, clock.EgyptNow, cancellationToken);
+                            confirmationConflict = Results.Conflict(new { code = "return-approval-refresh-required", status = PendingApproval, detail = "The physical-piece discrepancy changed after approval. An Admin or ERPAdmin must review it again." });
+                            return;
                         }
-                        salesVarianceBypassed = lockedWarnings.Count > 0 && salesVarianceOverrideRequested;
+                        if (operation.Status == Draft && !canBypassSalesVariance)
+                        {
+                            confirmationConflict = Results.Conflict(new { code = "return-approval-submission-required", status = Draft, detail = "This return or change must be submitted for Admin or ERPAdmin approval before physical confirmation." });
+                            return;
+                        }
+                        if (operation.OperationType is Return or Change && operation.Status == Draft && canBypassSalesVariance && lockedWarnings.Count > 0 && confirmationRequest.AcknowledgeSalesVariance != true)
+                        {
+                            confirmationConflict = Results.Conflict(CreateMerchantSalesVarianceGate(lockedWarnings, canBypass: true));
+                            return;
+                        }
+                        salesVarianceBypassed = operation.Status == Draft && lockedWarnings.Count > 0 && confirmationRequest.AcknowledgeSalesVariance == true;
+                        if (operation.ClientId is null && string.IsNullOrWhiteSpace(operation.ExternalReference) && !operation.ReturnReferenceOperationId.HasValue)
+                        {
+                            confirmationConflict = Results.ValidationProblem(new Dictionary<string, string[]>
+                            {
+                                [nameof(operation.ExternalReference)] = ["An operation reference code is required for non-merchant exchanges."]
+                            });
+                            return;
+                        }
+                        var missingExpiryLine = operation.OperationLines
+                            .FirstOrDefault(line => line.Section is ChangeOut or ChangeIn && !line.ExpiryDate.HasValue);
+                        if (missingExpiryLine is not null)
+                        {
+                            var sideLabel = missingExpiryLine.Section == ChangeOut ? "returned (ChangeOut)" : "replacement (ChangeIn)";
+                            confirmationConflict = Results.ValidationProblem(new Dictionary<string, string[]>
+                            {
+                                ["expiryDate"] = [$"A batch expiry date is required for the {sideLabel} line ({missingExpiryLine.SkuCodeSnapshot ?? missingExpiryLine.SkuId.ToString()})."]
+                            });
+                            return;
+                        }
                         var sourceAllocations = await LoadSourceAllocationByTargetLineAsync(operation, operationsDbContext, cancellationToken);
+                        var sourceLinesById = await operationsDbContext.OperationLines.AsNoTracking()
+                            .Include(line => line.Operation)
+                            .Where(line => sourceAllocations.Values.Select(value => value.SourceOperationLineId).Distinct().Contains(line.Id))
+                            .ToDictionaryAsync(line => line.Id, cancellationToken);
                         foreach (var line in operation.OperationLines.Where(line => line.Section == ChangeOut))
                         {
                             if (line.EntryMode == "Pieces")
                             {
-                                if (!sourceAllocations.TryGetValue(line.Id, out var sourceAllocation) || sourceAllocation.SourceOpenedPieceLotId is not { } openedPieceLotId)
-                                    throw new SourceAllocationCapException("A piece exchange return must reference its original opened piece lot.", []);
-                                await ledgerService.RestorePiecesToOpenedLotAsync(openedPieceLotId, line.Quantity, userId, operation.Id, cancellationToken);
+                                OperationLineSourceAllocation? sourceAllocation = null;
+                                OperationLine? sourceLine = null;
+                                if (sourceAllocations.TryGetValue(line.Id, out var linkedAllocation))
+                                {
+                                    if (!sourceLinesById.TryGetValue(linkedAllocation.SourceOperationLineId, out sourceLine) ||
+                                        sourceLine.OperationId != linkedAllocation.SourceOperationId ||
+                                        sourceLine.SkuId != line.SkuId || sourceLine.Operation.ClientId != operation.ClientId ||
+                                        sourceLine.Operation.OperationType is not (WholesaleSale or RetailSale) ||
+                                        !IsFinalizedForCorrection(sourceLine.Operation.Status))
+                                        throw new SourceAllocationCapException("A piece exchange source link must reference a finalized merchant sale line.", []);
+                                    sourceAllocation = linkedAllocation;
+                                }
+
+                                if (line.ExpiryDate is { } pieceExpiry && pieceExpiry < DateOnly.FromDateTime(now))
+                                {
+                                    await ledgerService.ReceivePiecesAsync(operation.SourceLocationId!.Value, line.SkuId,
+                                        line.Quantity, userId, InventoryTransactionTypes.ChangeOut, line.LotNumber,
+                                        line.ExpiryDate, line.LineNotes, operation.Id, cancellationToken);
+                                }
+                                else
+                                {
+                                    var remainingPieces = line.Quantity;
+                                    if (sourceLine?.EntryMode == "Pieces" && sourceAllocation?.SourceOpenedPieceLotId is { } openedPieceLotId)
+                                    {
+                                        var openedLot = await inventoryDbContext.OpenedPieceLots.AsNoTracking()
+                                            .Where(lot => lot.Id == openedPieceLotId && lot.SkuId == line.SkuId)
+                                            .Select(lot => new { lot.LocationId, lot.PieceExpiryDate, lot.BatchExpiryDate })
+                                            .SingleOrDefaultAsync(cancellationToken);
+                                        var traceablePieces = Math.Min(line.Quantity, sourceAllocation.Quantity);
+                                        if (openedLot is not null && openedLot.LocationId == operation.SourceLocationId &&
+                                            (openedLot.PieceExpiryDate == line.ExpiryDate ||
+                                             openedLot.PieceExpiryDate is null && openedLot.BatchExpiryDate == line.ExpiryDate) && traceablePieces > 0)
+                                        {
+                                            await ledgerService.RestorePiecesToOpenedLotAsync(openedPieceLotId, traceablePieces, userId, operation.Id, cancellationToken);
+                                            remainingPieces -= traceablePieces;
+                                        }
+                                    }
+
+                                    if (remainingPieces > 0)
+                                        await ledgerService.ReceivePiecesAsync(operation.SourceLocationId!.Value, line.SkuId, remainingPieces,
+                                            userId, InventoryTransactionTypes.ChangeOut, line.LotNumber, line.ExpiryDate, line.LineNotes, operation.Id, cancellationToken);
+                                }
                                 continue;
                             }
                             await ledgerService.ReceiveChangeOutAsync(
@@ -1936,15 +2303,16 @@ public static class OperationsEndpoints
                                 var piecesPerPack = await LoadPiecesPerPackBySkuAsync(catalogDbContext, [line], cancellationToken);
                                 if (!piecesPerPack.TryGetValue(line.SkuId, out var packPieces) || packPieces <= 0)
                                     throw new InvalidOperationException("SKU pieces per pack is required for replacement pieces.");
-                                await ledgerService.IssuePiecesFromSelectionAsync(
+                                await IssueReplacementPiecesAsync(
+                                    inventoryDbContext,
+                                    operationsDbContext,
+                                    ledgerService,
                                     operation.SourceLocationId!.Value,
-                                    line.SkuId,
-                                    line.Quantity,
+                                    line,
                                     packPieces,
-                                    line.LotNumber,
-                                    line.ExpiryDate,
                                     userId,
                                     operation.Id,
+                                    now,
                                     cancellationToken);
                                 continue;
                             }
@@ -1955,6 +2323,8 @@ public static class OperationsEndpoints
                         operation.Status = Confirmed;
                         operation.ConfirmedAt = now;
                         operation.ConfirmedBy = userId;
+                        operation.ReturnExceptionReason = confirmationRequest.AcknowledgeSalesVariance == true ? salesVarianceReason : null;
+                        await recallService.ApplyConfirmedReturnAsync(operation, cancellationToken);
                         await AddVersionAsync(operationsDbContext, operation, "Confirmed change", userId, CreateSnapshot(operation, allocations), now, cancellationToken);
                         await returnPersistence.SaveAsync(operationsDbContext, cancellationToken);
                         await WriteConfirmAuditAsync();
@@ -2008,6 +2378,8 @@ public static class OperationsEndpoints
                 }, cancellationToken);
             }
             if (confirmationConflict is not null) return confirmationConflict;
+            if (operation.Status == Confirmed && operation.MerchantExpiryRecallId is { } resolvedRecallId)
+                await recallService.SynchronizeResolvedNotificationAsync(resolvedRecallId, cancellationToken);
             if (operation.AutomationType == "TargetReplenishment") await EnsureReplenishmentStageNotificationAsync(notificationsDbContext, operation, clock.EgyptNow, cancellationToken);
             return Results.NoContent();
         }
@@ -2142,7 +2514,7 @@ public static class OperationsEndpoints
                         shipConflict = Results.Conflict(new { code = "piece-reservation-missing", detail = "The confirmed piece reservation is missing or no longer active. The transfer was held for inventory review." });
                         return;
                     }
-                    await CommitTransferOutAsync(operation, allocations, operationsDbContext, ledgerService, userId, InventoryTransactionTypes.SupplyOut, cancellationToken);
+                    await CommitTransferOutAsync(operation, allocations, operationsDbContext, ledgerService, userId, clock.EgyptNow, InventoryTransactionTypes.SupplyOut, cancellationToken);
                 }
                 else if (operation.OperationType is WholesaleSale or RetailSale)
                 {
@@ -2281,7 +2653,7 @@ public static class OperationsEndpoints
                             receiveConflict = Results.Conflict(new { code = "piece-reservation-missing", detail = "The confirmed piece reservation is missing or no longer active. The transfer was held for inventory review." });
                             return;
                         }
-                        await CommitTransferOutAsync(operation, allocations, operationsDbContext, ledgerService, userId, InventoryTransactionTypes.SupplyOut, cancellationToken);
+                        await CommitTransferOutAsync(operation, allocations, operationsDbContext, ledgerService, userId, clock.EgyptNow, InventoryTransactionTypes.SupplyOut, cancellationToken);
                     }
                     else if (operation.OperationType is WholesaleSale or RetailSale)
                     {
@@ -2465,13 +2837,16 @@ public static class OperationsEndpoints
 
     private static async Task<IResult> MarkFailedDeliveryAsync(
         Guid id,
+        HttpRequest httpRequest,
         OperationsDbContext operationsDbContext,
         InventoryDbContext inventoryDbContext,
+        PaymentsDbContext paymentsDbContext,
         IdentityDbContext identityDbContext,
         ICurrentUser currentUser,
         IOptions<ShopifyOptions> shopifyOptions,
         IClock clock,
         IAuditLogWriter auditLogWriter,
+        IReturnWorkflowPersistenceService returnPersistence,
         CancellationToken cancellationToken)
     {
         var operation = await LoadOperationAsync(operationsDbContext, id, cancellationToken);
@@ -2479,6 +2854,14 @@ public static class OperationsEndpoints
         if (!IsOnlineSale(operation) || operation.Status != Dispatched)
             return Results.Conflict(new { code = "transition-conflict", detail = "Only a dispatched online sale can be marked as failed delivery." });
         if (!await CanMutateOperationAsync(currentUser, operation, inventoryDbContext, shopifyOptions.Value, "failed-delivery", cancellationToken)) return Results.Forbid();
+
+        FailedDeliveryRequest? request = null;
+        if (httpRequest.ContentLength is > 0 && httpRequest.ContentType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true)
+            request = await httpRequest.ReadFromJsonAsync<FailedDeliveryRequest>(cancellationToken);
+        var reason = TrimToNull(request?.Reason);
+        var notes = TrimToNull(request?.Notes);
+        if (string.Equals(reason, "Other", StringComparison.OrdinalIgnoreCase) && notes is null)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["notes"] = ["A note is required when the failed delivery reason is Other."] });
 
         IResult? failure = null;
         await SharedDbTransaction.ExecuteAsync(operationsDbContext, async () =>
@@ -2495,10 +2878,173 @@ public static class OperationsEndpoints
                 return;
             }
             locked.Status = FailedDelivery;
-            await AddVersionAsync(operationsDbContext, locked, "Failed delivery", currentUser.UserId ?? Guid.Empty, CreateSnapshot(locked), clock.EgyptNow, cancellationToken);
+            var detail = reason is null ? "Failed delivery" : notes is null ? $"Failed delivery: {reason}" : $"Failed delivery: {reason} - {notes}";
+            await AddVersionAsync(operationsDbContext, locked, detail, currentUser.UserId ?? Guid.Empty, CreateSnapshot(locked), clock.EgyptNow, cancellationToken);
+            if (string.Equals(locked.PaymentMethod, "CashHandToHand", StringComparison.OrdinalIgnoreCase))
+            {
+                var payment = await paymentsDbContext.MainPaymentLogs
+                    .SingleOrDefaultAsync(value => value.OperationId == locked.Id && !value.IsDeleted, cancellationToken);
+                if (payment is not null && payment.Status is not ("Completed" or "Rejected" or "Cancelled") && payment.AmountPaid == 0m)
+                {
+                    payment.Status = "Cancelled";
+                    payment.PendingAmount = 0m;
+                    payment.LastModifiedBy = currentUser.UserId ?? Guid.Empty;
+                    payment.LastModifiedAt = clock.EgyptNow;
+                    payment.Notes = string.IsNullOrWhiteSpace(payment.Notes)
+                        ? "Closed because the COD order failed delivery."
+                        : $"{payment.Notes.TrimEnd()}\nClosed because the COD order failed delivery.";
+                }
+            }
+            if (IsOnlineSale(locked) && locked.ExternalPaymentVerified &&
+                !string.Equals(locked.PaymentStatus, "DueOnDelivery", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(locked.PaymentMethod, "CashHandToHand", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(locked.ExternalPaymentProvider) &&
+                !string.IsNullOrWhiteSpace(locked.ExternalPaymentReference))
+            {
+                var existingSettlement = await paymentsDbContext.ReturnEntitlements
+                    .SingleOrDefaultAsync(value => value.ReturnOperationId == locked.Id, cancellationToken);
+                var amount = locked.OperationLines.Sum(line => line.LineTotal) +
+                    (string.Equals(locked.PaymentStatus, "DueOnDelivery", StringComparison.OrdinalIgnoreCase) ? locked.CodCharge : 0m);
+                if (existingSettlement is null && amount > 0m)
+                {
+                    var paymentReference = locked.ExternalPaymentReference.Trim();
+                    paymentsDbContext.ReturnEntitlements.Add(new ReturnEntitlement
+                    {
+                        Id = Guid.NewGuid(),
+                        ReturnOperationId = locked.Id,
+                        OriginalSaleOperationId = locked.Id,
+                        MerchantId = locked.ClientId,
+                        BeneficiaryKind = locked.ClientId.HasValue ? "Merchant" : "Anonymous",
+                        BuyerName = locked.ClientName,
+                        PaymentTrack = FailedDeliveryReturnFinanceRepairService.GatewayRefundReviewPaymentTrack,
+                        OriginalPaymentReference = paymentReference,
+                        NormalAmount = amount,
+                        ExceptionAmount = 0m,
+                        ReservedAmount = 0m,
+                        SettledAmount = 0m,
+                        Status = "Held",
+                        IdempotencyKey = $"failed-delivery-gateway-refund:{locked.Id:N}",
+                        CreatedBy = currentUser.UserId ?? Guid.Empty,
+                        CreatedAt = clock.EgyptNow,
+                        Notes = $"Gateway refund settlement review created automatically after failed delivery. Reverse the captured payment against {locked.ExternalPaymentProvider.Trim()} reference {paymentReference}."
+                    });
+                    paymentsDbContext.PaymentAuditEvents.Add(new PaymentAuditEvent
+                    {
+                        Id = Guid.NewGuid(),
+                        Action = "FailedDeliveryGatewayRefundSettlementCreated",
+                        NewStatus = "Held",
+                        MerchantId = locked.ClientId,
+                        OperationId = locked.Id,
+                        ActorId = currentUser.UserId ?? Guid.Empty,
+                        OccurredAt = clock.EgyptNow,
+                        Amount = amount,
+                        PaymentMethod = locked.ExternalPaymentProvider.Trim(),
+                        Reason = "Verified gateway payment requires reversal after failed delivery.",
+                        DataJson = JsonSerializer.Serialize(new { originalPaymentReference = paymentReference })
+                    });
+                }
+            }
+            await returnPersistence.SaveAsync(operationsDbContext, cancellationToken);
+            await returnPersistence.SaveAsync(paymentsDbContext, cancellationToken);
+            await auditLogWriter.WriteAsync("Operation", locked.Id, "FailedDelivery", new { locked.OperationType, locked.SalesChannel, locked.Status, reason, notes }, cancellationToken: cancellationToken);
+        }, cancellationToken, identityDbContext, paymentsDbContext);
+        return failure ?? Results.NoContent();
+    }
+
+    private static async Task<IResult> RequestReturnReceiptAsync(
+        Guid id,
+        OperationsDbContext operationsDbContext,
+        InventoryDbContext inventoryDbContext,
+        IdentityDbContext identityDbContext,
+        ICurrentUser currentUser,
+        IOptions<ShopifyOptions> shopifyOptions,
+        IClock clock,
+        IAuditLogWriter auditLogWriter,
+        CancellationToken cancellationToken)
+    {
+        var operation = await LoadOperationAsync(operationsDbContext, id, cancellationToken);
+        if (operation is null) return Results.NotFound();
+        if (!IsOnlineSale(operation) || operation.Status != FailedDelivery)
+            return Results.Conflict(new { code = "transition-conflict", detail = "Only a failed-delivery online sale can be queued for return receipt." });
+        if (!await CanMutateOperationAsync(currentUser, operation, inventoryDbContext, shopifyOptions.Value, "request-return-receipt", cancellationToken)) return Results.Forbid();
+
+        IResult? failure = null;
+        await SharedDbTransaction.ExecuteAsync(operationsDbContext, async () =>
+        {
+            var locked = await LockAndLoadOperationAsync(operationsDbContext, id, cancellationToken);
+            if (locked is null || !IsOnlineSale(locked) || locked.Status != FailedDelivery)
+            {
+                failure = Results.Conflict(new { code = "transition-conflict", detail = "The online order changed before return receipt could be requested. Reload and retry." });
+                return;
+            }
+            if (!await CanMutateOperationAsync(currentUser, locked, inventoryDbContext, shopifyOptions.Value, "request-return-receipt", cancellationToken))
+            {
+                failure = Results.Forbid();
+                return;
+            }
+            locked.Status = AwaitingReturnReceipt;
+            await AddVersionAsync(operationsDbContext, locked, "Awaiting return receipt at source warehouse", currentUser.UserId ?? Guid.Empty, CreateSnapshot(locked), clock.EgyptNow, cancellationToken);
             await operationsDbContext.SaveChangesAsync(cancellationToken);
-            await auditLogWriter.WriteAsync("Operation", locked.Id, "FailedDelivery", new { locked.OperationType, locked.SalesChannel, locked.Status }, cancellationToken: cancellationToken);
+            await auditLogWriter.WriteAsync("Operation", locked.Id, "AwaitingReturnReceipt", new { locked.OperationType, locked.SalesChannel, locked.Status, locked.SourceLocationId }, cancellationToken: cancellationToken);
         }, cancellationToken, identityDbContext);
+        return failure ?? Results.NoContent();
+    }
+
+    private static async Task<IResult> ReceiveReturnedDispatchAsync(
+        Guid id,
+        OperationsDbContext operationsDbContext,
+        InventoryDbContext inventoryDbContext,
+        PaymentsDbContext paymentsDbContext,
+        IdentityDbContext identityDbContext,
+        StockLedgerService ledgerService,
+        ICurrentUser currentUser,
+        IOptions<ShopifyOptions> shopifyOptions,
+        IClock clock,
+        IAuditLogWriter auditLogWriter,
+        IReturnWorkflowPersistenceService returnPersistence,
+        CancellationToken cancellationToken)
+    {
+        var operation = await LoadOperationAsync(operationsDbContext, id, cancellationToken);
+        if (operation is null) return Results.NotFound();
+        if (!IsOnlineSale(operation) || operation.Status != AwaitingReturnReceipt)
+            return Results.Conflict(new { code = "transition-conflict", detail = "Only an online sale awaiting return receipt can be restocked." });
+        if (!operation.SourceLocationId.HasValue)
+            return Results.Conflict(new { code = "source-location-missing", detail = "Source warehouse is missing; cannot receive returned dispatch." });
+        if (!await CanMutateOperationAsync(currentUser, operation, inventoryDbContext, shopifyOptions.Value, "receive-return", cancellationToken)) return Results.Forbid();
+
+        IResult? failure = null;
+        var userId = currentUser.UserId ?? Guid.Empty;
+        var now = clock.EgyptNow;
+        await ExecuteInventoryOperationTransactionAsync(inventoryDbContext, operationsDbContext, paymentsDbContext, identityDbContext, async () =>
+        {
+            var locked = await LockAndLoadOperationAsync(operationsDbContext, id, cancellationToken);
+            if (locked is null || !IsOnlineSale(locked) || locked.Status != AwaitingReturnReceipt)
+            {
+                failure = Results.Conflict(new { code = "transition-conflict", detail = "The online order changed before the return could be received. Reload and retry." });
+                return;
+            }
+            if (!locked.SourceLocationId.HasValue)
+            {
+                failure = Results.Conflict(new { code = "source-location-missing", detail = "Source warehouse is missing; cannot receive returned dispatch." });
+                return;
+            }
+            if (!await CanMutateOperationAsync(currentUser, locked, inventoryDbContext, shopifyOptions.Value, "receive-return", cancellationToken))
+            {
+                failure = Results.Forbid();
+                return;
+            }
+            foreach (var line in locked.OperationLines)
+            {
+                if (line.EntryMode == "Pieces")
+                    await ledgerService.ReceiveReturnPiecesAsync(locked.SourceLocationId.Value, line.SkuId, line.Quantity, userId, line.LotNumber, line.ExpiryDate, line.LineNotes, locked.Id, cancellationToken);
+                else
+                    await ledgerService.ReceiveReturnAsync(locked.SourceLocationId.Value, line.SkuId, line.Quantity, userId, line.LotNumber, line.ExpiryDate, line.LineNotes, locked.Id, cancellationToken);
+            }
+            locked.Status = Cancelled;
+            await AddVersionAsync(operationsDbContext, locked, "Received returned dispatch at source warehouse and restocked", userId, CreateSnapshot(locked), now, cancellationToken);
+            await returnPersistence.SaveAsync(operationsDbContext, cancellationToken);
+            await auditLogWriter.WriteAsync("Operation", locked.Id, "ReturnReceivedAndRestocked", new { locked.OperationType, locked.SalesChannel, locked.Status, locked.SourceLocationId }, cancellationToken: cancellationToken);
+        }, cancellationToken);
         return failure ?? Results.NoContent();
     }
 
@@ -2515,11 +3061,6 @@ public static class OperationsEndpoints
         IAuditLogWriter auditLogWriter,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(request.Reason))
-        {
-            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Reason)] = ["A cancellation reason is required."] });
-        }
-
         try
         {
             var operation = await LoadOperationAsync(operationsDbContext, id, cancellationToken);
@@ -2631,7 +3172,10 @@ public static class OperationsEndpoints
                 }
 
                 operation.Status = Cancelled;
-                operation.Notes = $"{operation.Notes}\nCancellation reason: {request.Reason.Trim()}".Trim();
+                if (!string.IsNullOrWhiteSpace(request.Reason))
+                {
+                    operation.Notes = $"{operation.Notes}\nCancellation reason: {request.Reason.Trim()}".Trim();
+                }
                 await AddVersionAsync(operationsDbContext, operation, "Cancelled", userId, CreateSnapshot(operation, ReadTransferAllocations(operation)), clock.EgyptNow, cancellationToken);
                 await operationsDbContext.SaveChangesAsync(cancellationToken);
                 await auditLogWriter.WriteAsync(
@@ -2666,7 +3210,8 @@ public static class OperationsEndpoints
         Guid? locationFilter,
         Guid? skuFilter,
         PageRequest? paging,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? productId = null)
     {
         var locationsQuery = inventoryDbContext.Locations
             .Where(location => location.IsActive && location.LocationType != MainWarehouse);
@@ -2694,6 +3239,15 @@ public static class OperationsEndpoints
         if (skuFilter.HasValue)
         {
             balancesQuery = balancesQuery.Where(balance => balance.SkuId == skuFilter.Value);
+        }
+
+        if (productId is { } selectedProductId)
+        {
+            var productSkuIds = await catalogDbContext.Skus.AsNoTracking()
+                .Where(sku => sku.ProductId == selectedProductId)
+                .Select(sku => sku.Id)
+                .ToArrayAsync(cancellationToken);
+            balancesQuery = balancesQuery.Where(balance => productSkuIds.Contains(balance.SkuId));
         }
 
         var total = paging is null ? 0 : await balancesQuery.CountAsync(cancellationToken);
@@ -3070,7 +3624,7 @@ public static class OperationsEndpoints
     {
         var errors = new Dictionary<string, string[]>();
         var operationType = NormalizeOperationType(request.OperationType);
-        if (operationType is not (InventoryReceipt or WarehouseTransfer or WholesaleSale or RetailSale or Return or WriteOff))
+        if (operationType is not (InventoryReceipt or WarehouseTransfer or WholesaleSale or RetailSale or Return or Change or WriteOff))
         {
             errors[nameof(request.OperationType)] = ["Operation type must be InventoryReceipt, WarehouseTransfer, WholesaleSale, RetailSale, Return, or WriteOff."];
         }
@@ -3183,16 +3737,6 @@ public static class OperationsEndpoints
                 errors[nameof(request.SourceLocationId)] = ["Retail sale source must be a retail or online location."];
             }
         }
-        var requiresPacksOnly = operationType == InventoryReceipt ||
-            (operationType == WarehouseTransfer &&
-             (string.Equals(source?.LocationType, "MainWarehouse", StringComparison.OrdinalIgnoreCase) ||
-              string.Equals(destination?.LocationType, "MainWarehouse", StringComparison.OrdinalIgnoreCase)));
-        if (requiresPacksOnly && request.Lines.Any(line => NormalizeEntryMode(line.EntryMode) == "Pieces"))
-        {
-            errors[nameof(request.Lines)] = [operationType == WarehouseTransfer
-                ? "Transfers involving the Main Warehouse use packs only. Edit the affected line to Packs."
-                : $"{operationType} uses packs only. Edit the affected line to Packs."];
-        }
         var isOnline = operationType == RetailSale && NormalizeSalesChannel(request.SalesChannel) == "Online";
         if (isOnline)
         {
@@ -3221,8 +3765,10 @@ public static class OperationsEndpoints
             // A write-off is a valid disposition for either entry mode.
             if (request.Lines.Any(line => line.NormalQuantity is < 0 || line.NormalQuantity > GetLineQuantity(operationType, line) || line.NormalValue is < 0 || line.ExceptionValue is < 0))
                 errors[nameof(request.Lines)] = ["Return normal quantity and requested values must be non-negative and normal quantity cannot exceed returned quantity."];
-            if (request.Lines.Any(line => line.SourceOperationId.HasValue || line.SourceOperationLineId.HasValue || line.SourceBatchId.HasValue || line.SourceOpenedPieceLotId.HasValue))
-                errors[nameof(request.Lines)] = ["Return lines cannot link to original sale lines or batches. Use the optional return operation reference instead."];
+            // A line-level source allocation preserves the exact sale and batch
+            // for merchant history and inventory posting. ReturnReferenceOperationId
+            // remains available for payment/return context, but is not a substitute
+            // for per-line physical traceability.
             if (request.ReturnReferenceOperationId.HasValue)
             {
                 var referencedOperation = await operationsDbContext.OperationLogs.AsNoTracking()
@@ -3241,10 +3787,14 @@ public static class OperationsEndpoints
             {
                 errors[nameof(request.Lines)] = ["Change requires at least one returned line."];
             }
-            if (!request.Lines.Any(line => NormalizeLineSection(operationType, line.Section) == ChangeIn))
+            if (isCreate && !request.Lines.Any(line => NormalizeLineSection(operationType, line.Section) == ChangeIn))
             {
                 errors[nameof(request.Lines)] = ["Change requires at least one replacement line."];
             }
+            if (request.Lines.Any(line => line.UnitPrice != 0m))
+                errors[nameof(request.Lines)] = ["Change operations are zero-value exchanges. Use a Return and Sale for any price difference."];
+            if (request.PaymentMethod is not null)
+                errors[nameof(request.PaymentMethod)] = ["Change operations do not accept a payment method because they have no monetary value."];
         }
         if (operationType == WriteOff)
         {
@@ -3312,6 +3862,10 @@ public static class OperationsEndpoints
             customerResolution.Result is not { PaymentTrack: PaymentTracks.MerchantAccount } &&
             !inheritsMerchantAccount)
             errors[nameof(request.PaymentMethod)] = ["MerchantAccount is available only for a selected merchant account."];
+        if (isFinancialOperation && !isOnline &&
+            customerResolution.Result is { PaymentTrack: PaymentTracks.MerchantAccount } &&
+            !IsMerchantAccountMethod(paymentMethod))
+            errors[nameof(request.PaymentMethod)] = ["Merchant sales require MerchantAccount as their payment route."];
         if (paymentMethod is null && isFinancialOperation &&
             customerResolution.Result is not { PaymentTrack: PaymentTracks.MerchantAccount } &&
             !inheritsMerchantAccount)
@@ -3320,101 +3874,205 @@ public static class OperationsEndpoints
         return new DraftValidationResult(errors, source, destination, skus, merchant, representative, correctionSource);
     }
 
+    private static async Task<IResult> GetConfirmationPreviewAsync(
+        Guid id, OperationsDbContext operationsDbContext, CatalogDbContext catalogDbContext,
+        InventoryDbContext inventoryDbContext, MerchantBatchHistoryService historyService,
+        ICurrentUser currentUser, IOptions<ShopifyOptions> shopifyOptions, CancellationToken cancellationToken)
+    {
+        var operation = await operationsDbContext.OperationLogs.AsNoTracking().Include(value => value.OperationLines)
+            .SingleOrDefaultAsync(value => value.Id == id && !value.IsDeleted, cancellationToken);
+        if (operation is null) return Results.NotFound();
+        if (!await CanMutateOperationAsync(currentUser, operation, inventoryDbContext, shopifyOptions.Value, "confirm", cancellationToken))
+            return Results.Forbid();
+        var warnings = await BuildMerchantSalesVarianceWarningsAsync(operation, operationsDbContext, catalogDbContext, historyService, cancellationToken);
+        return Results.Ok(new { operation.OperationType, warnings });
+    }
+
     private static async Task<IReadOnlyList<MerchantSalesVarianceWarning>> BuildMerchantSalesVarianceWarningsAsync(
         OperationLog operation,
         OperationsDbContext operationsDbContext,
+        CatalogDbContext catalogDbContext,
         MerchantBatchHistoryService historyService,
         CancellationToken cancellationToken)
     {
         var warnings = new List<MerchantSalesVarianceWarning>();
+        // Exchange comparisons remain visible for review, while only returns
+        // require an exception acknowledgement for a quantity discrepancy.
         if (operation.OperationType is not (Return or Change))
         {
             return warnings;
         }
 
+        var lines = operation.OperationLines.Where(line => operation.OperationType == Return || line.Section == ChangeOut).ToList();
         if (operation.ClientId is null)
         {
-            // Unlinked retail/online returns are governed by the explicit return
-            // approval workflow. They must never be compared with company-wide
-            // SKU sales because that creates an unrelated global entitlement cap.
+            if (operation.OperationType != Return) return warnings;
+            var sourceId = operation.ReturnReferenceOperationId;
+            // An unlinked walk-in return has no originating operation whose
+            // allowance can be compared. Never use unrelated retail sales.
+            if (!sourceId.HasValue) return warnings;
+            var sourceLines = sourceId.HasValue
+                ? await operationsDbContext.OperationLines.AsNoTracking()
+                    .Where(line => line.OperationId == sourceId.Value).ToListAsync(cancellationToken)
+                : new List<OperationLine>();
+            var linkedLineIds = operationsDbContext.OperationLineSourceAllocations
+                .Where(allocation => allocation.SourceOperationId == sourceId.Value)
+                .Select(allocation => allocation.TargetOperationLineId);
+            var previousLines = await operationsDbContext.OperationLines.AsNoTracking()
+                .Where(line => line.OperationId != operation.Id && !line.Operation.IsDeleted &&
+                    (line.Operation.Status == Confirmed || line.Operation.Status == Completed || line.Operation.Status == Received) &&
+                    (line.Operation.OperationType == Return &&
+                      (line.Operation.ReturnReferenceOperationId == sourceId || linkedLineIds.Contains(line.Id))))
+                .ToListAsync(cancellationToken);
+            var skuIds = lines.Concat(sourceLines).Concat(previousLines).Select(line => line.SkuId).Distinct().ToArray();
+            var products = await catalogDbContext.Skus.AsNoTracking().Where(sku => skuIds.Contains(sku.Id))
+                .Select(sku => new { sku.Id, sku.ProductId }).ToDictionaryAsync(sku => sku.Id, sku => sku.ProductId, cancellationToken);
+            int Pieces(OperationLine line) => line.EntryMode == "Pieces" ? line.Quantity : line.Quantity * (line.PiecesPerPackSnapshot ?? 0);
+            foreach (var group in lines.Where(line => products.ContainsKey(line.SkuId)).GroupBy(line => products[line.SkuId]))
+            {
+                var line = group.First();
+                var soldLines = sourceLines.Where(value => products.GetValueOrDefault(value.SkuId) == group.Key).ToList();
+                var returnedLines = previousLines.Where(value => products.GetValueOrDefault(value.SkuId) == group.Key).ToList();
+                if (group.Concat(soldLines).Concat(returnedLines).Any(value =>
+                    value.EntryMode != "Pieces" && value.PiecesPerPackSnapshot is not > 0))
+                {
+                    warnings.Add(new MerchantSalesVarianceWarning(line.SkuId, line.SkuCodeSnapshot, line.ProductNameSnapshot,
+                        null, null, 0, 0, 0, 0, "Physical-piece comparison requires review because a historical pack size is unknown.",
+                        line.PiecesPerPackSnapshot, "LegacyUnitUnknown", "Piece"));
+                    continue;
+                }
+                var sold = soldLines.Sum(Pieces);
+                var returned = returnedLines.Sum(Pieces);
+                var requested = group.Sum(Pieces);
+                var excess = Math.Max(0, requested - Math.Max(0, sold - returned));
+                if (excess > 0)
+                    warnings.Add(new MerchantSalesVarianceWarning(line.SkuId, line.SkuCodeSnapshot, line.ProductNameSnapshot,
+                        null, null, requested, sold, returned, excess, "Returned pieces exceed the originating operation allowance.", line.PiecesPerPackSnapshot));
+            }
+            foreach (var line in lines.Where(line => !products.ContainsKey(line.SkuId)))
+                warnings.Add(new MerchantSalesVarianceWarning(line.SkuId, line.SkuCodeSnapshot, line.ProductNameSnapshot,
+                    null, null, line.Quantity, 0, 0, 0, "The catalog product mapping is unavailable; verify the physical quantity.",
+                    line.PiecesPerPackSnapshot, "ProductMappingUnknown", "Piece"));
             return warnings;
         }
 
-        var history = await historyService.LoadAsync(operation.ClientId.Value, operation.Id, cancellationToken);
-        var facts = history.ToDictionary(row => (row.Key.SkuId, NormalizeBlank(row.Key.LotNumber), row.Key.ExpiryDate));
-        var lines = operation.OperationLines
-            .Where(line => operation.OperationType == Return || line.Section == ChangeOut);
-        foreach (var group in lines.GroupBy(line => (line.SkuId, NormalizeBlank(line.LotNumber), line.ExpiryDate, line.EntryMode)))
+        var history = await historyService.LoadAsync(operation.ClientId.Value, operation.Id, cancellationToken, eligibilityOnly: true);
+        var relevantSkuIds = history.Select(value => value.Key.SkuId).Concat(lines.Select(value => value.SkuId)).Distinct().ToArray();
+        var productBySku = await catalogDbContext.Skus.AsNoTracking()
+            .Where(sku => relevantSkuIds.Contains(sku.Id))
+            .Select(sku => new { sku.Id, sku.ProductId })
+            .ToDictionaryAsync(sku => sku.Id, sku => sku.ProductId, cancellationToken);
+        foreach (var productGroup in lines.Where(line => productBySku.ContainsKey(line.SkuId)).GroupBy(line => productBySku[line.SkuId]))
         {
-            var requested = group.Sum(line => line.EntryMode == "Pieces"
-                ? line.Quantity
-                : line.Quantity * (line.PiecesPerPackSnapshot ?? 0));
-            facts.TryGetValue((group.Key.SkuId, group.Key.Item2, group.Key.ExpiryDate), out var fact);
-            var line = group.First();
-            if (fact is null)
+            var line = productGroup.First();
+            var productSkuIds = productBySku.Where(value => value.Value == productGroup.Key).Select(value => value.Key).ToHashSet();
+            var productHistory = history.Where(value => productSkuIds.Contains(value.Key.SkuId)).ToList();
+            var requestedUnknown = productGroup.Any(value => value.EntryMode != "Pieces" && value.PiecesPerPackSnapshot is not > 0);
+            var requested = productGroup.Sum(value => value.EntryMode == "Pieces" ? value.Quantity : value.Quantity * (value.PiecesPerPackSnapshot ?? 0));
+            var sold = productHistory.Sum(value => value.SoldPhysicalPieces);
+            var returned = productHistory.Sum(value => value.ReturnedPhysicalPieces);
+            var legacyUnknown = productHistory.Any(value => value.HasLegacyUnitUnknown);
+            if (requestedUnknown || legacyUnknown)
             {
-                var skuFacts = history.Where(row => row.Key.SkuId == group.Key.SkuId).ToList();
-                var sameBatchExists = skuFacts.Any(row => NormalizeBlank(row.Key.LotNumber) == group.Key.Item2);
-                var sameExpiryExists = skuFacts.Any(row => row.Key.ExpiryDate == group.Key.ExpiryDate);
-                var mismatchType = skuFacts.Count == 0
-                    ? "SkuMismatch"
-                    : sameBatchExists && !sameExpiryExists
-                        ? "ExpiryMismatch"
-                        : !sameBatchExists && sameExpiryExists
-                            ? "BatchMismatch"
-                            : "BatchExpiryMismatch";
-                var detail = mismatchType switch
-                {
-                    "SkuMismatch" => "The returned SKU was not found in this merchant's recorded sales.",
-                    "ExpiryMismatch" => "The returned batch exists in recorded sales, but its expiry date does not match.",
-                    "BatchMismatch" => "The returned expiry date exists in recorded sales, but its batch does not match.",
-                    _ => "The returned batch and expiry date do not match any recorded sale for this SKU."
-                };
-                warnings.Add(new MerchantSalesVarianceWarning(
-                    line.SkuId, line.SkuCodeSnapshot, line.ProductNameSnapshot, group.Key.Item2, group.Key.ExpiryDate,
-                    requested, 0, 0, requested, detail, line.PiecesPerPackSnapshot, mismatchType));
+                warnings.Add(new MerchantSalesVarianceWarning(line.SkuId, line.SkuCodeSnapshot, line.ProductNameSnapshot,
+                    line.LotNumber, line.ExpiryDate, requested, sold, returned, 0,
+                    "Physical-piece comparison is incomplete because a legacy pack size is unknown. Review the physical count.",
+                    line.PiecesPerPackSnapshot, "LegacyUnitUnknown", "Piece"));
+                continue;
             }
-            var recordedBalance = fact?.RecordedBalancePhysicalPieces ?? 0;
-            var soldQuantity = fact?.SoldPhysicalPieces ?? 0;
-            var returnedQuantity = fact?.ReturnedPhysicalPieces ?? 0;
-            var excessQuantity = Math.Max(returnedQuantity + requested - soldQuantity, 0);
-            if (requested > recordedBalance)
-            {
-                warnings.Add(new MerchantSalesVarianceWarning(
-                    line.SkuId,
-                    line.SkuCodeSnapshot,
-                    line.ProductNameSnapshot,
-                    group.Key.Item2,
-                    group.Key.ExpiryDate,
-                    requested,
-                    soldQuantity,
-                    returnedQuantity,
-                    excessQuantity,
-                    $"Confirmed returns would be {excessQuantity} physical piece(s) above recorded sales for this merchant batch.",
+            var excess = Math.Max(returned + requested - sold, 0);
+            if (excess > 0)
+                warnings.Add(new MerchantSalesVarianceWarning(line.SkuId, line.SkuCodeSnapshot, line.ProductNameSnapshot,
+                    null, null, requested, sold, returned, excess,
+                    $"Confirmed returns would be {excess} physical piece(s) above recorded sales for this merchant and product.",
                     line.PiecesPerPackSnapshot, "QuantityExcess", "Piece"));
-            }
-
-            var soldValue = fact?.SoldValue ?? 0m;
-            var returnedValue = fact?.ReturnedValue ?? 0m;
-            var requestedValue = group.Sum(value => Math.Max(0m, value.NormalValue) + Math.Max(0m, value.ExceptionValue));
-            var excessValue = Math.Max(returnedValue + requestedValue - soldValue, 0m);
-            if (excessValue > 0m)
-            {
-                warnings.Add(new MerchantSalesVarianceWarning(
-                    line.SkuId,
-                    line.SkuCodeSnapshot,
-                    line.ProductNameSnapshot,
-                    group.Key.Item2,
-                    group.Key.Item3,
-                    requested,
-                    soldQuantity,
-                    returnedQuantity,
-                    excessQuantity,
-                    $"Confirmed returns would be {excessValue:0.00} EGP above the recorded sale value for this merchant batch.",
-                    line.PiecesPerPackSnapshot, "ValueExcess"));
-            }
         }
+        foreach (var line in lines.Where(line => !productBySku.ContainsKey(line.SkuId)))
+            warnings.Add(new MerchantSalesVarianceWarning(line.SkuId, line.SkuCodeSnapshot, line.ProductNameSnapshot,
+                line.LotNumber, line.ExpiryDate, line.Quantity, 0, 0, 0,
+                "The catalog product mapping is unavailable; verify the product and physical quantity before confirmation.",
+                line.PiecesPerPackSnapshot, "ProductMappingUnknown", "Piece"));
+
         return warnings;
+    }
+
+    private static async Task ReplaceReturnApprovalLinesAsync(
+        OperationLog operation,
+        OperationsDbContext operationsDbContext,
+        CatalogDbContext catalogDbContext,
+        IReadOnlyList<MerchantSalesVarianceWarning> warnings,
+        string ordinaryApprovalDetail,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var existingLines = operation.ReturnApprovalLines.ToList();
+        var replacementLines = new List<ReturnApprovalLine>();
+        var skuIds = operation.OperationLines.Select(line => line.SkuId)
+            .Concat(warnings.Select(warning => warning.SkuId)).Distinct().ToArray();
+        var productBySku = await catalogDbContext.Skus.AsNoTracking()
+            .Where(sku => skuIds.Contains(sku.Id))
+            .Select(sku => new { sku.Id, sku.ProductId })
+            .ToDictionaryAsync(sku => sku.Id, sku => sku.ProductId, cancellationToken);
+        var groupedLines = operation.OperationLines
+            .Where(line => productBySku.ContainsKey(line.SkuId))
+            .GroupBy(line => productBySku[line.SkuId]);
+        foreach (var productLines in groupedLines)
+        {
+            var lines = productLines.ToList();
+            var productSkuIds = productBySku.Where(value => value.Value == productLines.Key).Select(value => value.Key).ToHashSet();
+            var warning = warnings.FirstOrDefault(value => productSkuIds.Contains(value.SkuId));
+            var line = warning is null ? lines[0] : lines.FirstOrDefault(value => value.SkuId == warning.SkuId) ?? lines[0];
+            var requested = warning?.RequestedQuantity ?? lines.Sum(value => value.EntryMode == "Pieces"
+                ? value.Quantity
+                : value.Quantity * (value.PiecesPerPackSnapshot ?? 1));
+            replacementLines.Add(new ReturnApprovalLine
+            {
+                Id = Guid.NewGuid(),
+                OperationId = operation.Id,
+                OperationLineId = line.Id,
+                SkuId = warning?.SkuId ?? line.SkuId,
+                RequestedQuantity = requested,
+                EligibleQuantity = warning is null ? null : Math.Max(0, warning.SoldQuantity - warning.ReturnedQuantity),
+                BatchName = warning?.LotNumber,
+                ExpiryDate = warning?.ExpiryDate,
+                MismatchType = warning?.AlertType ?? "ApprovalRequired",
+                Detail = warning?.Message ?? ordinaryApprovalDetail,
+                CreatedAt = now
+            });
+        }
+
+        for (var index = 0; index < Math.Min(existingLines.Count, replacementLines.Count); index++)
+        {
+            var existing = existingLines[index];
+            var replacement = replacementLines[index];
+            existing.OperationLineId = replacement.OperationLineId;
+            existing.SkuId = replacement.SkuId;
+            existing.RequestedQuantity = replacement.RequestedQuantity;
+            existing.EligibleQuantity = replacement.EligibleQuantity;
+            existing.BatchName = replacement.BatchName;
+            existing.ExpiryDate = replacement.ExpiryDate;
+            existing.MismatchType = replacement.MismatchType;
+            existing.Detail = replacement.Detail;
+            existing.CreatedAt = replacement.CreatedAt;
+        }
+        foreach (var existing in existingLines.Skip(replacementLines.Count))
+            operationsDbContext.ReturnApprovalLines.Remove(existing);
+        foreach (var replacement in replacementLines.Skip(existingLines.Count))
+            operationsDbContext.ReturnApprovalLines.Add(replacement);
+    }
+
+    private static bool ReturnApprovalWarningsMatch(
+        IReadOnlyList<MerchantSalesVarianceWarning> currentWarnings,
+        IEnumerable<ReturnApprovalLine> approvedLines)
+    {
+        var approvedWarnings = approvedLines.Where(line => line.MismatchType != "ApprovalRequired").ToList();
+        if (currentWarnings.Count != approvedWarnings.Count) return false;
+        return currentWarnings.All(warning => approvedWarnings.Any(line =>
+            line.SkuId == warning.SkuId &&
+            line.MismatchType == warning.AlertType &&
+            line.Detail == warning.Message &&
+            line.RequestedQuantity == warning.RequestedQuantity &&
+            line.EligibleQuantity == Math.Max(0, warning.SoldQuantity - warning.ReturnedQuantity)));
     }
 
     private static MerchantSalesVarianceGateResponse CreateMerchantSalesVarianceGate(
@@ -3423,9 +4081,9 @@ public static class OperationsEndpoints
         new(
             "MerchantSalesVariance",
         "Return traceability exception",
-            "One or more returned SKUs, batches, expiry dates, quantities, or values do not match recorded merchant sales. An Admin or ERPAdmin must provide a reason to approve this exception.",
+            "The physical quantity differs from recorded merchant sales, or legacy units are unknown. Review the warning and explicitly acknowledge before confirming.",
             canBypass,
-            canBypass,
+            true,
             warnings);
 
     private static async Task<OperationConfirmationRequest> ReadConfirmationRequestAsync(HttpRequest request, CancellationToken cancellationToken)
@@ -3442,6 +4100,7 @@ public static class OperationsEndpoints
     private static async Task AcquireMerchantReturnLocksAsync(
         OperationLog operation,
         OperationsDbContext operationsDbContext,
+        CatalogDbContext catalogDbContext,
         CancellationToken cancellationToken)
     {
         if (!operationsDbContext.Database.IsRelational())
@@ -3449,9 +4108,19 @@ public static class OperationsEndpoints
             return;
         }
 
-        var keys = operation.OperationLines
+        var skuIds = operation.OperationLines
             .Where(line => operation.OperationType == Return || line.Section == ChangeOut)
-            .Select(line => $"{(operation.ClientId?.ToString("N") ?? "retail")}|{line.SkuId:N}")
+            .Select(line => line.SkuId)
+            .Distinct()
+            .ToArray();
+        var productBySku = await catalogDbContext.Skus.AsNoTracking()
+            .Where(sku => skuIds.Contains(sku.Id))
+            .Select(sku => new { sku.Id, sku.ProductId })
+            .ToDictionaryAsync(sku => sku.Id, sku => sku.ProductId, cancellationToken);
+        var keys = skuIds
+            .Select(skuId => productBySku.TryGetValue(skuId, out var productId)
+                ? $"{(operation.ClientId?.ToString("N") ?? "retail")}|{productId:N}"
+                : $"{(operation.ClientId?.ToString("N") ?? "retail")}|sku:{skuId:N}")
             .Distinct(StringComparer.Ordinal)
             .OrderBy(value => value, StringComparer.Ordinal)
             .ToArray();
@@ -3461,6 +4130,119 @@ public static class OperationsEndpoints
                 $"select pg_advisory_xact_lock(hashtextextended({key}, 0))",
                 cancellationToken);
         }
+    }
+
+    private static async Task<ReturnConfirmationLockSnapshot> AcquireReturnConfirmationStockLocksAsync(
+        OperationLog operation,
+        OperationsDbContext operationsDbContext,
+        InventoryDbContext inventoryDbContext,
+        StockLedgerService ledgerService,
+        CancellationToken cancellationToken)
+    {
+        var snapshot = await ReadReturnConfirmationLockSnapshotAsync(operation, operationsDbContext, inventoryDbContext, cancellationToken);
+        await ledgerService.AcquireStockLocksAsync(snapshot.StockKeys, cancellationToken);
+        return snapshot;
+    }
+
+    private static async Task<bool> MatchesReturnConfirmationLockSnapshotAsync(
+        OperationLog lockedOperation,
+        ReturnConfirmationLockSnapshot expected,
+        OperationsDbContext operationsDbContext,
+        InventoryDbContext inventoryDbContext,
+        CancellationToken cancellationToken)
+    {
+        var current = await ReadReturnConfirmationLockSnapshotAsync(lockedOperation, operationsDbContext, inventoryDbContext, cancellationToken);
+        return expected.OperationAndLineKey == current.OperationAndLineKey && expected.AllocationKey == current.AllocationKey &&
+            expected.StockKey == current.StockKey;
+    }
+
+    private static async Task<ReturnConfirmationLockSnapshot> ReadReturnConfirmationLockSnapshotAsync(
+        OperationLog operation,
+        OperationsDbContext operationsDbContext,
+        InventoryDbContext inventoryDbContext,
+        CancellationToken cancellationToken)
+    {
+        var operationSnapshot = await ReadReturnConfirmationOperationSnapshotAsync(operation, operationsDbContext, cancellationToken);
+        var stockKeys = new List<StockKey>();
+        if (operation.SourceLocationId is { } locationId)
+        {
+            stockKeys.AddRange(operation.OperationLines
+                .Where(line => operation.OperationType == Return || line.Section is ChangeOut or ChangeIn)
+                .Select(line => new StockKey(locationId, line.SkuId)));
+            var targetLineIds = operation.OperationLines
+                .Where(line => operation.OperationType == Return || line.Section == ChangeOut)
+                .Select(line => line.Id).ToArray();
+            if (targetLineIds.Length > 0)
+            {
+                var openedPieceLotIds = await operationsDbContext.OperationLineSourceAllocations.AsNoTracking()
+                    .Where(allocation => targetLineIds.Contains(allocation.TargetOperationLineId) && allocation.SourceOpenedPieceLotId.HasValue)
+                    .Select(allocation => allocation.SourceOpenedPieceLotId!.Value)
+                    .Distinct().ToArrayAsync(cancellationToken);
+                if (openedPieceLotIds.Length > 0)
+                {
+                    var sourceLotKeys = await inventoryDbContext.OpenedPieceLots.AsNoTracking()
+                        .Where(lot => openedPieceLotIds.Contains(lot.Id))
+                        .Select(lot => new StockKey(lot.LocationId, lot.SkuId))
+                        .ToListAsync(cancellationToken);
+                    stockKeys.AddRange(sourceLotKeys);
+                }
+            }
+        }
+
+        var stockKey = string.Join(";", stockKeys.Distinct().OrderBy(value => value.LocationId).ThenBy(value => value.SkuId)
+            .Select(value => $"{value.LocationId:N}:{value.SkuId:N}"));
+        return operationSnapshot with { StockKey = stockKey, StockKeys = stockKeys.Distinct().ToArray() };
+    }
+
+    private static async Task<ReturnConfirmationLockSnapshot> ReadReturnConfirmationOperationSnapshotAsync(
+        OperationLog operation,
+        OperationsDbContext operationsDbContext,
+        CancellationToken cancellationToken)
+    {
+        var affectedLines = operation.OperationLines
+            .Where(line => operation.OperationType == Return || line.Section is ChangeOut or ChangeIn)
+            .ToList();
+        var targetLineIds = affectedLines.Where(line => operation.OperationType == Return || line.Section == ChangeOut)
+            .Select(line => line.Id).ToArray();
+        var allocations = targetLineIds.Length == 0 ? [] : await operationsDbContext.OperationLineSourceAllocations.AsNoTracking()
+            .Where(allocation => targetLineIds.Contains(allocation.TargetOperationLineId))
+            .Select(allocation => new
+            {
+                allocation.TargetOperationLineId,
+                allocation.SourceOperationId,
+                allocation.SourceOperationLineId,
+                allocation.SourceBatchId,
+                allocation.SourceOpenedPieceLotId,
+                allocation.SkuId,
+                allocation.Quantity,
+                allocation.EntryMode
+            })
+            .OrderBy(value => value.TargetOperationLineId).ThenBy(value => value.SourceOperationLineId).ThenBy(value => value.SourceBatchId)
+            .ThenBy(value => value.SourceOpenedPieceLotId).ToListAsync(cancellationToken);
+        var operationAndLineKey = JsonSerializer.Serialize(new
+        {
+            operation.OperationType,
+            operation.SourceLocationId,
+            operation.ConcurrencyVersion,
+            Lines = affectedLines.OrderBy(line => line.Id).Select(line => new
+            {
+                line.Id,
+                line.SkuId,
+                line.Section,
+                line.EntryMode,
+                line.Quantity,
+                line.LotNumber,
+                line.ExpiryDate,
+                line.UnitPrice,
+                line.LineTotal,
+                line.NormalQuantity,
+                line.ExceptionQuantity,
+                line.ReturnDisposition,
+                line.LineNotes
+            }).ToArray()
+        }, JsonOptions);
+        var allocationKey = JsonSerializer.Serialize(allocations, JsonOptions);
+        return new ReturnConfirmationLockSnapshot(operationAndLineKey, allocationKey, string.Empty, []);
     }
 
     private static bool CanReadOperation(ICurrentUser currentUser, OperationLog operation, ShopifyOptions? shopifyOptions = null) =>
@@ -3496,7 +4278,7 @@ public static class OperationsEndpoints
             return false;
         }
 
-        return operationType == Return &&
+        return operationType is Return or Change &&
             (source?.Id == clerkLocationId || destination?.Id == clerkLocationId) &&
             (source is null || IsPhysicalWarehouse(source)) &&
             (destination is null || IsPhysicalWarehouse(destination));
@@ -3506,7 +4288,7 @@ public static class OperationsEndpoints
     {
         // Retired workflows remain readable for audit, but cannot be edited,
         // confirmed, shipped, received, or cancelled through legacy routes.
-        if (operation.OperationType is Change or Reserve)
+        if (operation.OperationType == Reserve)
             return false;
         if (IsOperationsAdministrator(currentUser))
         {
@@ -3541,16 +4323,16 @@ public static class OperationsEndpoints
         {
             return false;
         }
-        if (operation.OperationType == Return)
+        if (operation.OperationType is Return or Change)
         {
-            return action is "confirm" or "cancel" &&
+            return (action is "confirm" or "cancel" or "submit-approval") &&
                 (operation.SourceLocationId == clerkLocationId || operation.DestinationLocationId == clerkLocationId);
         }
 
         return false;
     }
 
-    private static OperationWorkflowResponse BuildWorkflowProjection(ICurrentUser currentUser, OperationLog operation, ShopifyOptions? shopifyOptions = null)
+    private static OperationWorkflowResponse BuildWorkflowProjection(ICurrentUser currentUser, OperationLog operation, ShopifyOptions? shopifyOptions = null, bool? hasChangeInOverride = null)
     {
         var actions = new List<OperationWorkflowActionResponse>();
         var isAdministrator = IsOperationsAdministrator(currentUser);
@@ -3558,26 +4340,27 @@ public static class OperationsEndpoints
             shopifyOptions?.OnlineLocationId == locationId && operation.ShopifyOrderLink is not null;
         var isAssignedClerk = IsWarehouseClerk(currentUser) && currentUser.LocationId.HasValue &&
             (operation.SourceLocationId == currentUser.LocationId || operation.DestinationLocationId == currentUser.LocationId || isShopifyOnlineClerk);
+        var exchangeMissingReplacements = operation.OperationType == Change && operation.Status == Draft &&
+            !(hasChangeInOverride ?? operation.OperationLines.Any(line => line.Section == ChangeIn));
+        var exchangeConfirmDisabledReason = exchangeMissingReplacements
+            ? "Add replacement lines before confirming this exchange."
+            : null;
 
         if (isAdministrator)
         {
             if (operation.Status == Draft)
             {
                 actions.Add(new("edit-draft", false));
-                if (operation.OperationType == Return)
-                {
-                    actions.Add(new("submit-approval", true));
-                }
-                actions.Add(new("confirm", false));
+                actions.Add(new("confirm", false, exchangeConfirmDisabledReason));
                 actions.Add(new("cancel", operation.OperationType == Return));
             }
-            else if (operation.OperationType == Return && operation.Status == PendingApproval)
+            else if (operation.OperationType is Return or Change && operation.Status == PendingApproval)
             {
                 actions.Add(new("approve", true));
                 actions.Add(new("reject", true));
                 actions.Add(new("cancel", true));
             }
-            else if (operation.OperationType == Return && operation.Status == Approved)
+            else if (operation.OperationType is Return or Change && operation.Status == Approved)
             {
                 actions.Add(new("confirm", false));
             }
@@ -3635,13 +4418,13 @@ public static class OperationsEndpoints
             {
                 actions.Add(new("receive", false));
             }
-            else if (operation.OperationType == Return && operation.Status == Draft)
+            else if (operation.OperationType is Return or Change && operation.Status == Draft)
             {
                 actions.Add(new("edit-draft", false));
-                actions.Add(new("confirm", false));
+                actions.Add(new("confirm", false, exchangeConfirmDisabledReason));
                 actions.Add(new("cancel", false));
             }
-            else if (operation.OperationType == Return && operation.Status == Approved)
+            else if (operation.OperationType is Return or Change && operation.Status == Approved)
             {
                 actions.Add(new("confirm", false));
             }
@@ -3681,6 +4464,7 @@ public static class OperationsEndpoints
     {
         var sourceOperation = await operationsDbContext.OperationLogs.AsNoTracking()
             .Include(operation => operation.OperationLines)
+                .ThenInclude(line => line.PieceAllocations)
             .Include(operation => operation.OperationVersions)
             .FirstOrDefaultAsync(operation => operation.Id == sourceOperationId && !operation.IsDeleted, cancellationToken);
         if (sourceOperation is null) return Results.NotFound();
@@ -3691,21 +4475,43 @@ public static class OperationsEndpoints
         }
 
         var lineIds = sourceOperation.OperationLines.Select(line => line.Id).ToArray();
-        var consumed = await (
+        var consumedAllocations = await (
                 from allocation in operationsDbContext.OperationLineSourceAllocations.AsNoTracking()
                 join targetLine in operationsDbContext.OperationLines.AsNoTracking() on allocation.TargetOperationLineId equals targetLine.Id
                 join targetOperation in operationsDbContext.OperationLogs.AsNoTracking() on targetLine.OperationId equals targetOperation.Id
                 where lineIds.Contains(allocation.SourceOperationLineId) &&
                       !targetOperation.IsDeleted &&
                       (targetOperation.Status == Confirmed || targetOperation.Status == Completed || targetOperation.Status == Received)
-                group allocation by allocation.SourceOperationLineId into grouped
-                select new { SourceOperationLineId = grouped.Key, Quantity = grouped.Sum(value => value.Quantity) })
-            .ToDictionaryAsync(value => value.SourceOperationLineId, value => value.Quantity, cancellationToken);
+                select new { allocation.SourceOperationLineId, allocation.SourceBatchId, allocation.SourceOpenedPieceLotId, allocation.Quantity, targetLine.EntryMode, targetOperation.OperationType })
+            .ToListAsync(cancellationToken);
+        var entitlementAllocations = consumedAllocations.Where(value => value.OperationType == Return).ToList();
+        var sourceLineById = sourceOperation.OperationLines.ToDictionary(line => line.Id);
+        var consumed = entitlementAllocations.GroupBy(value => value.SourceOperationLineId)
+            .ToDictionary(group => group.Key, group =>
+            {
+                var sourceLine = sourceLineById[group.Key];
+                var consumedPieces = group.Sum(value => string.Equals(value.EntryMode, "Pieces", StringComparison.OrdinalIgnoreCase)
+                    ? value.Quantity
+                    : sourceLine.PiecesPerPackSnapshot is > 0
+                        ? checked(value.Quantity * sourceLine.PiecesPerPackSnapshot.Value)
+                        : 0);
+                return consumedPieces;
+            });
 
         var skuIds = sourceOperation.OperationLines.Select(line => line.SkuId).Distinct().ToArray();
-        var allocatedBatchIds = ReadTransferAllocations(sourceOperation)
-            .SelectMany(allocation => allocation.Allocations.Select(batch => (allocation.SkuId, batch.BatchId, batch.ExpiryDate)))
-            .ToList();
+        var priorBatchHints = consumedAllocations
+            .Where(value => value.SourceBatchId.HasValue)
+            .GroupBy(value => value.SourceOperationLineId)
+            .ToDictionary(group => group.Key, group => group.Select(value => value.SourceBatchId!.Value).Distinct().ToArray());
+        var soldPhysicalBySourceLineBatch = await BuildPackSourceBatchCapacitiesAsync(
+            sourceOperation,
+            sourceOperation.OperationLines.Where(line => line.EntryMode == "Packs").ToList(),
+            inventoryDbContext,
+            priorBatchHints,
+            cancellationToken);
+        var allocatedBatchIdsBySourceLine = soldPhysicalBySourceLineBatch.Keys
+            .GroupBy(value => value.SourceLineId)
+            .ToDictionary(group => group.Key, group => group.Select(value => value.BatchId).ToHashSet());
         var batches = await inventoryDbContext.InventoryBatches.AsNoTracking()
             .Where(batch => skuIds.Contains(batch.SkuId) && batch.LocationId == sourceOperation.SourceLocationId)
             .ToListAsync(cancellationToken);
@@ -3713,28 +4519,53 @@ public static class OperationsEndpoints
         var pieceLots = await inventoryDbContext.OpenedPieceLots.AsNoTracking()
             .Where(lot => batchIds.Contains(lot.SourceBatchId))
             .ToListAsync(cancellationToken);
+        var returnedPiecesBySourceLineBatch = entitlementAllocations
+            .Where(value => value.SourceBatchId.HasValue && sourceLineById.ContainsKey(value.SourceOperationLineId))
+            .GroupBy(value => (value.SourceOperationLineId, BatchId: value.SourceBatchId!.Value))
+            .ToDictionary(group => group.Key, group =>
+            {
+                var sourceLine = sourceLineById[group.Key.SourceOperationLineId];
+                return group.Sum(value => string.Equals(value.EntryMode, "Pieces", StringComparison.OrdinalIgnoreCase)
+                    ? value.Quantity
+                    : sourceLine.PiecesPerPackSnapshot is > 0
+                        ? checked(value.Quantity * sourceLine.PiecesPerPackSnapshot.Value)
+                        : 0);
+            });
 
         var rows = sourceOperation.OperationLines.OrderBy(line => line.Id).Select(line =>
         {
-            var sourceBatchIds = allocatedBatchIds
-                .Where(batch => batch.SkuId == line.SkuId && batch.ExpiryDate == line.ExpiryDate)
-                .Select(batch => batch.BatchId)
-                .ToHashSet();
+            var sourceBatchIds = line.EntryMode == "Pieces"
+                ? line.PieceAllocations.Where(piece => piece.SourceBatchId.HasValue).Select(piece => piece.SourceBatchId!.Value).ToHashSet()
+                : allocatedBatchIdsBySourceLine.GetValueOrDefault(line.Id) ?? [];
             var matchingBatches = batches
                 .Where(batch => batch.SkuId == line.SkuId &&
-                    batch.ExpiryDate == line.ExpiryDate &&
-                    (sourceBatchIds.Count > 0
-                        ? sourceBatchIds.Contains(batch.Id)
-                        : string.Equals(NormalizeBlank(batch.LotNumber), NormalizeBlank(line.LotNumber), StringComparison.Ordinal)))
+                    (line.ExpiryDate is null || batch.ExpiryDate == line.ExpiryDate) &&
+                    (line.EntryMode == "Packs"
+                        ? sourceBatchIds.Contains(batch.Id) &&
+                            Math.Max(0, soldPhysicalBySourceLineBatch.GetValueOrDefault((line.Id, batch.Id)) - returnedPiecesBySourceLineBatch.GetValueOrDefault((line.Id, batch.Id))) > 0
+                        : sourceBatchIds.Count > 0
+                            ? sourceBatchIds.Contains(batch.Id)
+                            : string.Equals(NormalizeBlank(batch.LotNumber), NormalizeBlank(line.LotNumber), StringComparison.Ordinal)))
                 .OrderBy(batch => batch.Id)
                 .Select(batch => new SourceSaleBatchCandidateResponse(batch.Id, batch.LotNumber, batch.ExpiryDate,
                     pieceLots.Where(lot => lot.SourceBatchId == batch.Id).OrderBy(lot => lot.Id)
                         .Select(lot => new SourceSalePieceLotCandidateResponse(lot.Id, lot.LoosePieceQuantity, lot.PieceExpiryDate)).ToList()))
                 .ToList();
-            consumed.TryGetValue(line.Id, out var consumedQuantity);
+            consumed.TryGetValue(line.Id, out var consumedPhysicalPieces);
+            var remainingEligibleQuantity = line.EntryMode == "Packs"
+                ? line.PiecesPerPackSnapshot is > 0
+                    ? Math.Max(0, checked(line.Quantity * line.PiecesPerPackSnapshot.Value - consumedPhysicalPieces) / line.PiecesPerPackSnapshot.Value)
+                    : 0
+                : Math.Max(0, line.Quantity - consumedPhysicalPieces);
+            var remainingEligiblePhysicalPieces = line.EntryMode == "Pieces"
+                ? Math.Max(0, line.Quantity - consumedPhysicalPieces)
+                : line.PiecesPerPackSnapshot is > 0
+                    ? Math.Max(0, checked(line.Quantity * line.PiecesPerPackSnapshot.Value - consumedPhysicalPieces))
+                    : (int?)null;
+            var consumedSourceQuantity = Math.Max(0, line.Quantity - remainingEligibleQuantity);
             return new SourceSaleLineResponse(sourceOperation.Id, sourceOperation.OperationNumber, line.Id, line.SkuId,
-                line.SkuCodeSnapshot, line.ProductNameSnapshot, line.EntryMode, line.Quantity, consumedQuantity,
-                Math.Max(0, line.Quantity - consumedQuantity), line.LotNumber, line.ExpiryDate, matchingBatches);
+                line.SkuCodeSnapshot, line.ProductNameSnapshot, line.EntryMode, line.Quantity, consumedSourceQuantity,
+                remainingEligibleQuantity, line.LotNumber, line.ExpiryDate, matchingBatches, remainingEligiblePhysicalPieces);
         }).ToList();
         return Results.Ok(rows);
     }
@@ -3754,8 +4585,7 @@ public static class OperationsEndpoints
         OperationLog operation,
         OperationsDbContext operationsDbContext,
         InventoryDbContext inventoryDbContext,
-        CancellationToken cancellationToken,
-        bool allowReturnException = false)
+        CancellationToken cancellationToken)
     {
         if (operation.OperationType is not (Return or Change))
         {
@@ -3816,106 +4646,143 @@ public static class OperationsEndpoints
 
         var sourceLines = await operationsDbContext.OperationLines
             .AsNoTracking()
+            .Include(line => line.Operation)
+                .ThenInclude(operation => operation.OperationVersions)
+            .Include(line => line.PieceAllocations)
             .Where(line => sourceLineIds.Contains(line.Id))
             .ToDictionaryAsync(line => line.Id, cancellationToken);
-        var postedAllocationTotals = await (
-                from allocation in operationsDbContext.OperationLineSourceAllocations.AsNoTracking()
-                join targetLine in operationsDbContext.OperationLines.AsNoTracking() on allocation.TargetOperationLineId equals targetLine.Id
-                join targetOperation in operationsDbContext.OperationLogs.AsNoTracking() on targetLine.OperationId equals targetOperation.Id
-                where sourceLineIds.Contains(allocation.SourceOperationLineId) &&
-                      targetOperation.Id != operation.Id &&
-                      !targetOperation.IsDeleted &&
-                      (targetOperation.Status == Confirmed || targetOperation.Status == Completed || targetOperation.Status == Received)
-                group allocation by allocation.SourceOperationLineId into groupBySource
-                select new { SourceOperationLineId = groupBySource.Key, Quantity = groupBySource.Sum(value => value.Quantity) })
-            .ToDictionaryAsync(value => value.SourceOperationLineId, value => value.Quantity, cancellationToken);
-
-        var currentTotals = proposed.GroupBy(value => value.SourceOperationLineId)
-            .ToDictionary(group => group.Key, group => group.Sum(value => value.Quantity));
-
-        if (operation.OperationType == Return)
+        var targetLines = operation.OperationLines.ToDictionary(line => line.Id);
+        DateOnly? recallExpiryDate = operation.MerchantExpiryRecallId is { } linkedRecallId
+            ? await operationsDbContext.MerchantExpiryRecalls.AsNoTracking()
+                .Where(value => value.Id == linkedRecallId && value.MerchantId == operation.ClientId)
+                .Select(value => (DateOnly?)value.ExpiryDate)
+                .SingleOrDefaultAsync(cancellationToken)
+            : null;
+        foreach (var allocation in proposed.ToList())
         {
-            // The source allocation is only the ordinary, source-backed part
-            // of a physical return. If that ordinary quantity exceeds the
-            // remaining sold quantity, cap the allocation and preserve the
-            // received overage on the return line as explicit exception qty.
-            var acceptedByTargetLine = new Dictionary<Guid, int>();
-            var sourceCapWarnings = new List<MerchantSalesVarianceWarning>();
-            foreach (var sourceLineId in sourceLineIds)
-            {
-                if (!sourceLines.TryGetValue(sourceLineId, out var sourceLine))
-                    throw new SourceAllocationCapException("Return source allocation does not identify an original sale line.", []);
+            if (!sourceLines.TryGetValue(allocation.SourceOperationLineId, out var sourceLine) ||
+                !targetLines.TryGetValue(allocation.TargetOperationLineId, out var targetLine) ||
+                allocation.SourceOperationId != sourceLine.OperationId || allocation.SkuId != sourceLine.SkuId ||
+                allocation.SkuId != targetLine.SkuId || sourceLine.Operation.ClientId != operation.ClientId ||
+                sourceLine.Operation.OperationType is not (WholesaleSale or RetailSale) ||
+                !IsFinalizedForCorrection(sourceLine.Operation.Status) ||
+                !string.Equals(allocation.EntryMode, targetLine.EntryMode, StringComparison.OrdinalIgnoreCase))
+                throw new SourceAllocationCapException("A return or Change allocation must identify its exact finalized merchant sale line.", []);
 
-                var alreadyAllocated = postedAllocationTotals.GetValueOrDefault(sourceLineId);
-                var requestedForSource = proposed.Where(value => value.SourceOperationLineId == sourceLineId).Sum(value => value.Quantity);
-                var available = Math.Max(0, sourceLine.Quantity - alreadyAllocated);
-                if (requestedForSource > available)
+            if (targetLine.EntryMode == "Pieces")
+            {
+                if (sourceLine.EntryMode == "Packs")
                 {
-                    var targetLine = operation.OperationLines.First(line => proposed.Any(value => value.SourceOperationLineId == sourceLineId && value.TargetOperationLineId == line.Id));
-                    sourceCapWarnings.Add(new MerchantSalesVarianceWarning(
-                        targetLine.SkuId,
-                        targetLine.SkuCodeSnapshot,
-                        targetLine.ProductNameSnapshot,
-                        targetLine.LotNumber,
-                        targetLine.ExpiryDate,
-                        requestedForSource,
-                        sourceLine.Quantity,
-                        alreadyAllocated,
-                        requestedForSource - available,
-                        "This linked return exceeds the remaining quantity on its original sale line."));
+                    if (allocation.SourceOpenedPieceLotId.HasValue || allocation.SourceBatchId is { } packBatchId &&
+                        !await inventoryDbContext.InventoryBatches.AnyAsync(batch => batch.Id == packBatchId && batch.SkuId == sourceLine.SkuId &&
+                            (!operation.MerchantExpiryRecallId.HasValue || batch.ExpiryDate == recallExpiryDate), cancellationToken))
+                        throw new SourceAllocationCapException("The selected source batch does not belong to this sale line.", []);
                 }
-                foreach (var allocation in proposed.Where(value => value.SourceOperationLineId == sourceLineId)
-                             .OrderBy(value => value.TargetOperationLineId).ThenBy(value => value.Id))
+                else if (allocation.SourceOpenedPieceLotId.HasValue || allocation.SourceBatchId.HasValue)
                 {
-                    var accepted = Math.Min(available, allocation.Quantity);
-                    available -= accepted;
-                    acceptedByTargetLine[allocation.TargetOperationLineId] = acceptedByTargetLine.GetValueOrDefault(allocation.TargetOperationLineId) + accepted;
-                    if (accepted == 0)
-                    {
-                        operationsDbContext.OperationLineSourceAllocations.Remove(allocation);
-                    }
-                    else
-                    {
-                        allocation.Quantity = accepted;
-                    }
+                    if (allocation.SourceOpenedPieceLotId is not { } openedLotId || allocation.SourceBatchId is not { } sourceBatchId ||
+                        !sourceLine.PieceAllocations.Any(piece => piece.OpenedPieceLotId == openedLotId && piece.SourceBatchId == sourceBatchId && piece.IssuedPieceQuantity > 0) ||
+                        !await inventoryDbContext.OpenedPieceLots.AnyAsync(lot => lot.Id == openedLotId && lot.SkuId == sourceLine.SkuId && lot.SourceBatchId == sourceBatchId, cancellationToken))
+                        throw new SourceAllocationCapException("Piece quantities from a piece sale must identify an opened piece lot issued by that exact source sale line.", []);
                 }
             }
-
-            if (sourceCapWarnings.Count > 0 && !allowReturnException)
-                throw new MerchantSalesVarianceException(sourceCapWarnings);
-
-            foreach (var line in operation.OperationLines)
-            {
-                var normalQuantity = Math.Clamp(acceptedByTargetLine.GetValueOrDefault(line.Id), 0, line.Quantity);
-                line.NormalQuantity = normalQuantity;
-                line.ExceptionQuantity = line.Quantity - normalQuantity;
-            }
-            await operationsDbContext.SaveChangesAsync(cancellationToken);
-            return;
+            // The source sale, SKU and optional batch/opened-lot references are
+            // traceability only. Product-wide physical sales are evaluated by
+            // BuildMerchantSalesVarianceWarningsAsync, not by a per-lot cap.
+            allocation.Quantity = Math.Clamp(allocation.Quantity, 0, targetLine.Quantity);
+            if (allocation.Quantity == 0)
+                operationsDbContext.OperationLineSourceAllocations.Remove(allocation);
         }
+        await operationsDbContext.SaveChangesAsync(cancellationToken);
+    }
 
-        var violations = new List<SourceAllocationCapViolation>();
-        foreach (var sourceLineId in sourceLineIds)
+    private static async Task<Dictionary<(Guid SourceLineId, Guid BatchId), int>> BuildPackSourceBatchCapacitiesAsync(
+        OperationLog sourceOperation,
+        IReadOnlyList<OperationLine> sourceLines,
+        InventoryDbContext inventoryDbContext,
+        IReadOnlyDictionary<Guid, Guid[]>? priorBatchHints,
+        CancellationToken cancellationToken)
+    {
+        var result = new Dictionary<(Guid SourceLineId, Guid BatchId), int>();
+        var skuIds = sourceLines.Where(line => line.EntryMode == "Packs").Select(line => line.SkuId).Distinct().ToArray();
+        var inventoryBatches = await inventoryDbContext.InventoryBatches.AsNoTracking()
+            .Where(batch => skuIds.Contains(batch.SkuId) && batch.LocationId == sourceOperation.SourceLocationId)
+            .Select(batch => new { batch.Id, batch.SkuId, batch.LotNumber, batch.ExpiryDate })
+            .ToListAsync(cancellationToken);
+        foreach (var skuGroup in sourceLines.Where(line => line.EntryMode == "Packs").GroupBy(line => line.SkuId))
         {
-            if (!sourceLines.TryGetValue(sourceLineId, out var sourceLine))
+            var lines = skuGroup
+                .OrderBy(line => SourceLineConstraintRank(line))
+                .ThenBy(line => line.Operation.CreatedAt)
+                .ThenBy(line => line.Id)
+                .ToList();
+            // Match recall drafting exactly: an unknown pack size makes the
+            // whole source operation/SKU group unusable, including legacy
+            // lookup paths and prior-allocation hints.
+            if (lines.Any(line => line.PiecesPerPackSnapshot is not > 0)) continue;
+
+            var savedAllocations = ReadTransferAllocations(sourceOperation)
+                .Where(value => value.SkuId == skuGroup.Key)
+                .SelectMany(value => value.Allocations).ToList();
+            var batchPacks = savedAllocations
+                .Select(allocation => inventoryBatches.FirstOrDefault(batch => batch.Id == allocation.BatchId && batch.SkuId == skuGroup.Key))
+                .Where(batch => batch is not null)
+                .GroupBy(batch => batch!.Id)
+                .Select(group => new PackSourceBatch(group.Key, savedAllocations.Where(value => value.BatchId == group.Key).Sum(value => value.Quantity),
+                    MerchantBatchHistoryService.NormalizeLot(group.First()!.LotNumber) ?? string.Empty, group.First()!.ExpiryDate))
+                .OrderBy(batch => batch.ExpiryDate is null)
+                .ThenBy(batch => batch.ExpiryDate)
+                .ThenBy(batch => batch.LotNumber, StringComparer.Ordinal)
+                .ThenBy(batch => batch.BatchId)
+                .ToList();
+
+            if (savedAllocations.Count == 0)
             {
-                violations.Add(new SourceAllocationCapViolation(sourceLineId, 0, 0, currentTotals[sourceLineId]));
+                // For a legacy sale without transfer snapshots, use a prior
+                // confirmed source-batch allocation as the durable hint when
+                // the current lot/expiry labels are ambiguous.
+                foreach (var line in lines)
+                {
+                    var lineLot = MerchantBatchHistoryService.NormalizeLot(line.LotNumber);
+                    var matches = inventoryBatches.Where(batch => batch.SkuId == line.SkuId &&
+                        (!line.ExpiryDate.HasValue || batch.ExpiryDate == line.ExpiryDate) &&
+                        (lineLot is null || MerchantBatchHistoryService.NormalizeLot(batch.LotNumber) == lineLot)).ToList();
+                    if (matches.Count != 1 && priorBatchHints?.TryGetValue(line.Id, out var knownBatchIds) == true && knownBatchIds.Length == 1)
+                        matches = matches.Where(batch => batch.Id == knownBatchIds[0]).ToList();
+                    if (matches.Count == 1 && line.PiecesPerPackSnapshot is > 0)
+                        result[(line.Id, matches[0].Id)] = checked(line.Quantity * line.PiecesPerPackSnapshot.Value);
+                }
                 continue;
             }
 
-            var alreadyAllocated = postedAllocationTotals.GetValueOrDefault(sourceLineId);
-            var requested = currentTotals[sourceLineId];
-            if (alreadyAllocated + requested > sourceLine.Quantity)
+            var remainingPacksByLine = lines.ToDictionary(line => line.Id, line => line.Quantity);
+            foreach (var batch in batchPacks)
             {
-                violations.Add(new SourceAllocationCapViolation(sourceLineId, sourceLine.Quantity, alreadyAllocated, requested));
+                var remainingBatchPacks = batch.Packs;
+                foreach (var line in lines)
+                {
+                    if ((line.ExpiryDate.HasValue && line.ExpiryDate != batch.ExpiryDate) ||
+                        (MerchantBatchHistoryService.NormalizeLot(line.LotNumber) is { } requiredLot && requiredLot != batch.LotNumber))
+                        continue;
+                    var linePacks = remainingPacksByLine.GetValueOrDefault(line.Id);
+                    var assignedPacks = Math.Min(remainingBatchPacks, linePacks);
+                    if (assignedPacks <= 0) continue;
+                    var piecesPerPack = line.PiecesPerPackSnapshot.GetValueOrDefault();
+                    if (piecesPerPack <= 0) continue;
+                    result[(line.Id, batch.BatchId)] = checked(assignedPacks * piecesPerPack);
+                    remainingPacksByLine[line.Id] = linePacks - assignedPacks;
+                    remainingBatchPacks -= assignedPacks;
+                    if (remainingBatchPacks == 0) break;
+                }
             }
         }
-
-        if (violations.Count > 0)
-        {
-            throw new SourceAllocationCapException("Returned and exchanged quantity cannot exceed the original sold source line.", violations);
-        }
+        return result;
     }
+
+    private static int SourceLineConstraintRank(OperationLine line) =>
+        (MerchantBatchHistoryService.NormalizeLot(line.LotNumber) is not null && line.ExpiryDate.HasValue) ? 0 :
+        line.ExpiryDate.HasValue ? 1 :
+        MerchantBatchHistoryService.NormalizeLot(line.LotNumber) is not null ? 2 : 3;
 
     private static async Task CreateReturnEntitlementAsync(
         OperationLog operation,
@@ -3935,7 +4802,7 @@ public static class OperationsEndpoints
             ? await operationsDbContext.OperationLogs.AsNoTracking()
                 .SingleOrDefaultAsync(value => value.Id == referenceId && !value.IsDeleted, cancellationToken)
             : null;
-        var recordedReturnValue = operation.OperationLines.Sum(line => line.LineTotal) + operation.ReturnExceptionValue;
+        var recordedReturnValue = operation.OperationLines.Sum(line => line.LineTotal);
         var isFailedDelivery = string.Equals(originalSale?.Status, FailedDelivery, StringComparison.Ordinal);
         var confirmedCollection = 0m;
         if (isFailedDelivery && originalSale is not null)
@@ -3981,11 +4848,11 @@ public static class OperationsEndpoints
             // A collected failed delivery remains reviewable, but only up to
             // the money actually confirmed by Payments. Its physical return
             // value remains recorded on the Operations document.
-            NormalAmount = isFailedDelivery ? Math.Min(recordedReturnValue, confirmedCollection) : operation.OperationLines.Sum(line => line.LineTotal),
+            NormalAmount = isFailedDelivery ? Math.Min(recordedReturnValue, confirmedCollection) : operation.ReturnNormalValue,
             ExceptionAmount = isFailedDelivery ? 0m : operation.ReturnExceptionValue,
             ReservedAmount = 0m,
             SettledAmount = 0m,
-            Status = !isFailedDelivery && operation.ReturnExceptionValue > 0m ? "PendingValuation" : "Held",
+            Status = operation.ReturnNormalValue + operation.ReturnExceptionValue == 0m ? "NoSettlementRequired" : "Held",
             IdempotencyKey = $"return-confirm:{operation.Id:N}",
             CreatedBy = userId,
             CreatedAt = now,
@@ -4000,19 +4867,37 @@ public static class OperationsEndpoints
 
     private static Task PopulateReturnValueSplitAsync(
         OperationLog operation,
+        IReadOnlyList<MerchantSalesVarianceWarning> warnings,
         OperationsDbContext operationsDbContext,
         IReturnWorkflowPersistenceService returnPersistence,
         CancellationToken cancellationToken)
     {
+        var excessByProduct = new Dictionary<Guid, int>();
+        foreach (var warning in warnings.Where(value => value.AlertType == "QuantityExcess"))
+        {
+            var productId = operation.OperationLines.FirstOrDefault(line => line.SkuId == warning.SkuId)?.ProductIdSnapshot;
+            if (productId.HasValue) excessByProduct[productId.Value] = Math.Min(warning.RequestedQuantity, warning.ExcessQuantity);
+        }
         foreach (var line in operation.OperationLines)
         {
-            // The entered value is authoritative for both linked and unlinked
-            // returns. Source-sale price is lineage evidence, never a hidden
-            // valuation override.
-            line.NormalValue = Math.Max(0, line.NormalValue);
-            // ExceptionValue is supplied deliberately in the draft and may be
-            // zero for a physical-only exception; it is never inferred.
-            line.ExceptionValue = Math.Max(0, line.ExceptionValue);
+            var piecesPerUnit = line.EntryMode == "Pieces" ? 1 : line.PiecesPerPackSnapshot ?? 0;
+            if (piecesPerUnit > 0)
+            {
+                var productId = line.ProductIdSnapshot;
+                var excessPieces = productId.HasValue ? excessByProduct.GetValueOrDefault(productId.Value) : 0;
+                var linePieces = line.Quantity * piecesPerUnit;
+                var allocatedExcess = Math.Min(excessPieces, linePieces);
+                if (productId.HasValue) excessByProduct[productId.Value] = excessPieces - allocatedExcess;
+                line.ExceptionValue = linePieces > 0 ? line.LineTotal * allocatedExcess / linePieces : 0m;
+                line.NormalValue = line.LineTotal - line.ExceptionValue;
+                line.ExceptionQuantity = allocatedExcess / piecesPerUnit;
+                line.NormalQuantity = line.Quantity - line.ExceptionQuantity;
+            }
+            else
+            {
+                line.ExceptionValue = Math.Clamp(line.ExceptionValue, 0m, line.LineTotal);
+                line.NormalValue = line.LineTotal - line.ExceptionValue;
+            }
         }
         return returnPersistence.SaveAsync(operationsDbContext, cancellationToken);
     }
@@ -4113,6 +4998,12 @@ public static class OperationsEndpoints
                 SkuId = line.SkuId,
                 ProductNameSnapshot = sku.Product.Name,
                 SkuCodeSnapshot = sku.SkuCode,
+                ProductIdSnapshot = sku.ProductId,
+                ProductTypeSnapshot = sku.Product.ProductType,
+                ColorNameSnapshot = sku.ColorName,
+                PowerSignSnapshot = sku.PowerSign,
+                PowerValueSnapshot = sku.PowerValue,
+                SizeSnapshot = sku.Size,
                 MerchantNameSnapshot = merchant?.BusinessName,
                 RepresentativeNameSnapshot = representative?.Name,
                 Section = section,
@@ -4142,11 +5033,10 @@ public static class OperationsEndpoints
         {
             var line = pair.First;
             var request = pair.Second;
-            // New returns deliberately have only a header-level reference.
-            // Preserve source allocations solely for the historic Change flow.
-            if (!(operation.OperationType == Change && line.Section == ChangeOut)) continue;
+            if (!(operation.OperationType == Return || operation.OperationType == Change && line.Section == ChangeOut)) continue;
             if (request.SourceOperationId is not { } sourceOperationId || request.SourceOperationLineId is not { } sourceLineId) continue;
-            if (line.NormalQuantity <= 0) continue;
+            var allocationQuantity = line.Quantity;
+            if (allocationQuantity <= 0) continue;
             dbContext.OperationLineSourceAllocations.Add(new OperationLineSourceAllocation
             {
                 Id = Guid.NewGuid(),
@@ -4159,7 +5049,7 @@ public static class OperationsEndpoints
                 EntryMode = line.EntryMode,
                 LotNumber = line.LotNumber,
                 ExpiryDate = line.ExpiryDate,
-                Quantity = line.NormalQuantity,
+                Quantity = allocationQuantity,
                 CreatedAt = now
             });
         }
@@ -4439,6 +5329,7 @@ public static class OperationsEndpoints
         OperationsDbContext operationsDbContext,
         StockLedgerService ledgerService,
         Guid userId,
+        DateTime now,
         string transactionType,
         CancellationToken cancellationToken)
     {
@@ -4469,7 +5360,7 @@ public static class OperationsEndpoints
 
             var pieceAllocations = await ledgerService.ConsumePieceLineReservationAsync(
                 operation.Id, line.Id, line.Quantity, transactionType, userId, cancellationToken);
-            PersistPieceAllocations(operationsDbContext, line, pieceAllocations, line.PiecesPerPackSnapshot.Value, DateTime.UtcNow);
+            PersistPieceAllocations(operationsDbContext, line, pieceAllocations, line.PiecesPerPackSnapshot.Value, now);
         }
     }
 
@@ -4604,7 +5495,7 @@ public static class OperationsEndpoints
     private static bool IsAllocationPending(OperationLog operation) =>
         operation.SalesChannel == "Shopify" && operation.OperationLines.Any(line => line.ExpiryDate is null);
 
-    private static OperationListResponse ToListResponse(OperationLog operation, IReadOnlyDictionary<Guid, Location> locationLookup, IReadOnlyDictionary<Guid, User> userLookup, ICurrentUser currentUser, bool? allocationPendingOverride = null, ShopifyOptions? shopifyOptions = null) =>
+    private static OperationListResponse ToListResponse(OperationLog operation, IReadOnlyDictionary<Guid, Location> locationLookup, IReadOnlyDictionary<Guid, User> userLookup, ICurrentUser currentUser, bool? allocationPendingOverride = null, ShopifyOptions? shopifyOptions = null, bool? hasChangeInOverride = null) =>
         new(
             operation.Id,
             operation.OperationNumber,
@@ -4635,8 +5526,7 @@ public static class OperationsEndpoints
             operation.ShopifyOrderLink?.ShopifyOrderNumber,
             allocationPendingOverride ?? IsAllocationPending(operation),
             operation.CorrectionReason,
-            operation.FinancialClosureStatus,
-            BuildWorkflowProjection(currentUser, operation, shopifyOptions),
+            BuildWorkflowProjection(currentUser, operation, shopifyOptions, hasChangeInOverride),
             operation.ShopifyOrderLink?.FinancialStatus,
             operation.ShopifyOrderLink?.FinancialStatusTrusted ?? false,
             operation.ExternalPaymentVerified,
@@ -4651,9 +5541,10 @@ public static class OperationsEndpoints
         bool includeCollections = true,
         bool? allocationPendingOverride = null,
         string? returnFinancialOutcome = null,
-        ShopifyOptions? shopifyOptions = null)
+        ShopifyOptions? shopifyOptions = null,
+        IReadOnlyList<OperationLine>? sortedLines = null)
     {
-        var lines = includeCollections ? operation.OperationLines
+        var lines = includeCollections ? (sortedLines ?? operation.OperationLines.ToList())
             .Select(line =>
             {
                 wearCycles.TryGetValue(line.SkuId, out var wearCycle);
@@ -4710,9 +5601,9 @@ public static class OperationsEndpoints
             operation.ShopifyOrderLink?.ShopifyOrderId,
             operation.ShopifyOrderLink?.ShopifyOrderNumber,
             allocationPendingOverride ?? IsAllocationPending(operation),
-            operation.FinancialClosureStatus,
             operation.DeliveryFee,
             operation.CodCharge,
+            operation.CodChargeDisposition ?? "CompanyRetained",
             operation.PaymentStatus,
             operation.ExternalPaymentProvider,
             operation.ExternalPaymentReference,
@@ -4763,17 +5654,26 @@ public static class OperationsEndpoints
         var totalPieces = piecesPerPack is > 0
             ? checked(packQuantity * piecesPerPack.Value + pieceQuantity)
             : line.Quantity;
-        var displayQuantity = piecesPerPack is > 0
-            ? $"{totalPieces / piecesPerPack.Value} packs + {totalPieces % piecesPerPack.Value} pieces"
-            : $"{line.Quantity} {line.EntryMode}";
+        var displayQuantity = string.Equals(line.EntryMode, "Pieces", StringComparison.OrdinalIgnoreCase)
+            ? $"{line.Quantity} pieces"
+            : piecesPerPack is > 0
+                ? $"{packQuantity} packs + {pieceQuantity} pieces"
+                : $"{line.Quantity} {line.EntryMode}";
 
-        return new(line.Id, line.SkuId, line.SkuCodeSnapshot, line.ProductNameSnapshot, line.Section, line.Quantity, line.EntryMode,
+        return new OperationLineResponse(line.Id, line.SkuId, line.SkuCodeSnapshot, line.ProductNameSnapshot, line.Section, line.Quantity, line.EntryMode,
             line.BonusQuantity, line.UnitPrice, line.LineTotal, line.LotNumber, line.ExpiryDate, line.MerchantNameSnapshot,
             line.RepresentativeNameSnapshot, line.LineNotes, wearCycle?.Cycle, wearCycle?.Duration, line.ShopifyLineItemId,
             line.ShopifyVariantId, line.ShopifySkuSnapshot, line.ShopifyTitleSnapshot, line.ShopifyVariantTitleSnapshot,
             line.ShopifyPropertiesSnapshot, line.ReturnDisposition, line.PricingMode, line.NormalQuantity, line.ExceptionQuantity,
             line.NormalValue, line.ExceptionValue, line.LineType ?? ResolveLegacyLineType(line.PricingMode, line.BonusQuantity),
-            piecesPerPack, packQuantity, pieceQuantity, totalPieces, displayQuantity);
+            piecesPerPack, packQuantity, pieceQuantity, totalPieces, displayQuantity)
+        {
+            ProductType = line.ProductTypeSnapshot,
+            ColorName = line.ColorNameSnapshot,
+            PowerSign = line.PowerSignSnapshot,
+            PowerValue = line.PowerValueSnapshot,
+            Size = line.SizeSnapshot
+        };
     }
 
     private static async Task<IReadOnlyDictionary<Guid, WearCycleInfo>> LoadWearCyclesBySkuAsync(
@@ -5441,6 +6341,62 @@ public static class OperationsEndpoints
         return allocations.Single();
     }
 
+    private static async Task IssueReplacementPiecesAsync(
+        InventoryDbContext inventoryDbContext,
+        OperationsDbContext operationsDbContext,
+        StockLedgerService ledgerService,
+        Guid locationId,
+        OperationLine line,
+        int piecesPerPack,
+        Guid userId,
+        Guid operationId,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var lotNumber = TrimToNull(line.LotNumber);
+        var expiryDate = line.ExpiryDate;
+        if (!expiryDate.HasValue)
+        {
+            var today = DateOnly.FromDateTime(now);
+            var selectedLoose = await inventoryDbContext.OpenedPieceLots.AsNoTracking()
+                .Where(lot => lot.LocationId == locationId && lot.SkuId == line.SkuId && lot.LoosePieceQuantity > 0 &&
+                              (lot.PieceExpiryDate == null || lot.PieceExpiryDate >= today))
+                .OrderBy(lot => lot.BatchExpiryDate == null)
+                .ThenBy(lot => lot.BatchExpiryDate)
+                .ThenBy(lot => lot.CreatedAt)
+                .Select(lot => new { lot.LotNumber, ExpiryDate = lot.BatchExpiryDate })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            var selectedBatch = selectedLoose ?? await inventoryDbContext.InventoryBatches.AsNoTracking()
+                .Where(batch => batch.LocationId == locationId && batch.SkuId == line.SkuId && !batch.IsQuarantined && batch.Quantity > 0)
+                .OrderBy(batch => batch.ExpiryDate == null)
+                .ThenBy(batch => batch.ExpiryDate)
+                .ThenBy(batch => batch.CreatedAt)
+                .Select(batch => new { batch.LotNumber, batch.ExpiryDate })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (selectedBatch is null)
+                throw new InvalidOperationException("Insufficient stock for replacement pieces.");
+
+            lotNumber ??= selectedBatch.LotNumber;
+            expiryDate = selectedBatch.ExpiryDate;
+        }
+
+        var issuedPieces = await ledgerService.IssuePiecesFromSelectionAsync(
+            locationId,
+            line.SkuId,
+            line.Quantity,
+            piecesPerPack,
+            lotNumber,
+            expiryDate,
+            userId,
+            operationId,
+            cancellationToken,
+            InventoryTransactionTypes.ChangeIn,
+            allowOpeningSelectedPacks: true);
+        PersistPieceAllocations(operationsDbContext, line, issuedPieces, piecesPerPack, now);
+    }
+
     private static async Task RestoreBatchAllocationsAsync(
         Guid locationId,
         IReadOnlyList<TransferAllocationSnapshot> allocations,
@@ -5536,7 +6492,8 @@ public static class OperationsEndpoints
     }
 
     private sealed record DraftValidationResult(Dictionary<string, string[]> Errors, Location? SourceLocation, Location? DestinationLocation, Dictionary<Guid, Sku> SkusById, Merchant? Merchant, Representative? Representative, OperationCustomerSnapshot? CorrectionSource);
-    private sealed record CodChargeResolution(decimal Amount, string? OverrideReason, string? Error);
+    private sealed record CodChargeResolution(decimal Amount, string? OverrideReason, string? Disposition, string? Error);
+    private sealed record SkuDisplayAttributes(Guid Id, string? SellMode, string? ProductType, string? ColorName, string? PowerSign, decimal? PowerValue, string? Size);
 
     private sealed record OperationCustomerSnapshot(Guid? ClientId, string? ClientName, string? BuyerPhone, string? PaymentMethod);
 
@@ -5567,6 +6524,14 @@ public static class OperationsEndpoints
     }
 
     private sealed record SourceAllocationCapViolation(Guid SourceOperationLineId, int SoldQuantity, int AlreadyReturnedOrExchanged, int RequestedQuantity);
+
+    private sealed record PackSourceBatch(Guid BatchId, int Packs, string? LotNumber, DateOnly? ExpiryDate);
+
+    private sealed record ReturnConfirmationLockSnapshot(
+        string OperationAndLineKey,
+        string AllocationKey,
+        string StockKey,
+        IReadOnlyList<StockKey> StockKeys);
 
     private sealed record OperationSnapshot(
         string OperationType,
@@ -5639,8 +6604,9 @@ public sealed record OperationRevisionRequest(OperationRequest Operation, string
 
 public sealed record OperationConfirmationRequest(bool? AcknowledgeSalesVariance, string? SalesVarianceReason, string? VerbalAuthorizer = null);
 public sealed record OperationCancellationRequest(string? Reason);
-public sealed record CodChargeSettingsRequest(decimal? FlatAmount);
-public sealed record CodChargeSettingsResponse(bool Configured, decimal? FlatAmount);
+public sealed record CodChargeSettingsRequest(decimal? FlatAmount, string? Disposition = "CompanyRetained");
+public sealed record ReplenishmentScheduleRequest(bool? Enabled);
+public sealed record CodChargeSettingsResponse(bool Configured, decimal? FlatAmount, string Disposition = "CompanyRetained");
 
 public sealed record MerchantSalesVarianceGateResponse(
     string Code,
@@ -5679,7 +6645,8 @@ public sealed record SourceSaleLineResponse(
     int RemainingEligibleQuantity,
     string? LotNumber,
     DateOnly? ExpiryDate,
-    IReadOnlyList<SourceSaleBatchCandidateResponse> SourceBatches);
+    IReadOnlyList<SourceSaleBatchCandidateResponse> SourceBatches,
+    int? RemainingEligiblePhysicalPieces);
 
 public sealed record SourceSaleBatchCandidateResponse(
     Guid SourceBatchId,
@@ -5747,7 +6714,6 @@ public sealed record OperationListResponse(
     string? ShopifyOrderNumber,
     bool AllocationPending,
     string? CorrectionReason = null,
-    string FinancialClosureStatus = "Open",
     OperationWorkflowResponse? Workflow = null,
     string? ShopifyFinancialStatus = null,
     bool ShopifyFinancialStatusTrusted = false,
@@ -5791,9 +6757,9 @@ public sealed record OperationDetailResponse(
     string? ShopifyOrderId,
     string? ShopifyOrderNumber,
     bool AllocationPending,
-    string FinancialClosureStatus = "Open",
     decimal DeliveryFee = 0,
     decimal CodCharge = 0,
+    string CodChargeDisposition = "CompanyRetained",
     string? PaymentStatus = null,
     string? ExternalPaymentProvider = null,
     string? ExternalPaymentReference = null,
@@ -5820,12 +6786,21 @@ public sealed record ReturnApprovalLineResponse(Guid Id, Guid OperationLineId, G
 public sealed record OperationWorkflowResponse(string Status, IReadOnlyList<OperationWorkflowActionResponse> Actions);
 public sealed record OperationWorkflowActionResponse(string Key, bool RequiresReason, string? DisabledExplanation = null);
 
-public sealed record OperationLineResponse(Guid Id, Guid SkuId, string SkuCode, string ProductName, string Section, int Quantity, string EntryMode, int BonusQuantity, decimal UnitPrice, decimal LineTotal, string? LotNumber, DateOnly? ExpiryDate, string? MerchantNameSnapshot, string? RepresentativeNameSnapshot, string? Notes, string? WearCycle, string? WearDuration, string? ShopifyLineItemId, string? ShopifyVariantId, string? ShopifySku, string? ShopifyTitle, string? ShopifyVariantTitle, string? ShopifyProperties, string? ReturnDisposition = null, string? PricingMode = null, int NormalQuantity = 0, int ExceptionQuantity = 0, decimal NormalValue = 0, decimal ExceptionValue = 0, string? LineType = null, int? PiecesPerPack = null, int PackQuantity = 0, int PieceQuantity = 0, int TotalPieces = 0, string? DisplayQuantity = null);
-public sealed record OperationEditorResponse(Guid Id, string OperationType, uint ConcurrencyVersion, Guid? SourceLocationId, Guid? DestinationLocationId, Guid? ClientId, string? ClientName, Guid? RepresentativeId, string? PaymentMethod, string? Notes, ReceiptResponse? Receipt, string SalesChannel, string? BuyerPhone, int TotalLineCount, IReadOnlyList<OperationEditorLineResponse> Lines, Guid? FinanceAccountId = null, string? ExternalReference = null, Guid? ReturnReferenceOperationId = null);
+public sealed record OperationLineResponse(Guid Id, Guid SkuId, string SkuCode, string ProductName, string Section, int Quantity, string EntryMode, int BonusQuantity, decimal UnitPrice, decimal LineTotal, string? LotNumber, DateOnly? ExpiryDate, string? MerchantNameSnapshot, string? RepresentativeNameSnapshot, string? Notes, string? WearCycle, string? WearDuration, string? ShopifyLineItemId, string? ShopifyVariantId, string? ShopifySku, string? ShopifyTitle, string? ShopifyVariantTitle, string? ShopifyProperties, string? ReturnDisposition = null, string? PricingMode = null, int NormalQuantity = 0, int ExceptionQuantity = 0, decimal NormalValue = 0, decimal ExceptionValue = 0, string? LineType = null, int? PiecesPerPack = null, int PackQuantity = 0, int PieceQuantity = 0, int TotalPieces = 0, string? DisplayQuantity = null)
+{
+    public string? SellMode { get; init; }
+    public string? ProductType { get; init; }
+    public string? ColorName { get; init; }
+    public string? PowerSign { get; init; }
+    public decimal? PowerValue { get; init; }
+    public string? Size { get; init; }
+}
+public sealed record OperationCostDetailsResponse(string Status, decimal? TotalCost);
+public sealed record OperationEditorResponse(Guid Id, string OperationType, uint ConcurrencyVersion, Guid? SourceLocationId, Guid? DestinationLocationId, Guid? ClientId, string? ClientName, Guid? RepresentativeId, string? PaymentMethod, string? Notes, ReceiptResponse? Receipt, string SalesChannel, string? BuyerPhone, int TotalLineCount, IReadOnlyList<OperationEditorLineResponse> Lines, Guid? FinanceAccountId = null, string? ExternalReference = null, Guid? ReturnReferenceOperationId = null, Guid? MerchantExpiryRecallId = null);
 public sealed record OperationEditorLineResponse(Guid Id, Guid SkuId, string SkuCode, string ProductName, string EntryMode, string Section, int Quantity, int BonusQuantity, decimal UnitPrice, decimal LineTotal, string? LotNumber, DateOnly? ExpiryDate, string? MerchantNameSnapshot, string? RepresentativeNameSnapshot, string? Notes, string? ShopifyLineItemId, string? ShopifyVariantId, string? ShopifySku, string? ShopifyTitle, string? ShopifyVariantTitle, string? ShopifyProperties, string? ReturnDisposition = null, string? PricingMode = null, string? LineType = null);
 public sealed record ShopifyAllocationRequest(IReadOnlyList<ShopifyAllocationLineRequest>? Lines, uint? ExpectedVersion = null, Guid? SourceLocationId = null);
 public sealed record ShopifyAllocationLineRequest(Guid OperationLineId, string? LotNumber, DateOnly? ExpiryDate);
-public sealed record ReturnApprovalRequest(string? Reason);
+public sealed record ReturnApprovalRequest(string? Reason, bool? AcknowledgeSalesVariance = null);
 
 public sealed record MerchantBatchOptionResponse(
     string LotNumber,
@@ -5879,3 +6854,5 @@ public sealed record ReplenishmentAlertResponse(
     int ShortagePacks,
     int MainAvailablePacks,
     string Message);
+
+public sealed record FailedDeliveryRequest(string? Reason = null, string? Notes = null);

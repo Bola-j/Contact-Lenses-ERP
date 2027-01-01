@@ -89,8 +89,10 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
             });
             entity.HasKey(value => value.Id);
             entity.HasIndex(value => new { value.Name, value.Type }).IsUnique();
+            entity.HasIndex(value => value.AccountCode, "ux_finance_accounts_account_code").IsUnique();
             entity.HasIndex(value => value.LocationId);
             entity.Property(value => value.Id).HasColumnName("id").HasDefaultValueSql("uuid_generate_v4()");
+            entity.Property(value => value.AccountCode).HasColumnName("account_code").HasMaxLength(24).ValueGeneratedOnAdd();
             entity.Property(value => value.Name).HasColumnName("name").HasMaxLength(150).IsRequired();
             entity.Property(value => value.Type).HasColumnName("type").HasMaxLength(30).IsRequired();
             entity.Property(value => value.Reference).HasMaxLength(200);
@@ -111,10 +113,12 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
                 table.HasCheckConstraint("chk_finance_ledger_status", "status in ('Posted','Reversed')");
             });
             entity.HasKey(value => value.Id);
+            entity.HasIndex(value => value.Reference, "ux_finance_ledger_entries_reference").IsUnique();
             entity.HasIndex(value => new { value.SourceType, value.SourceId }).IsUnique();
             entity.HasIndex(value => new { value.FinanceAccountId, value.BusinessDate });
             entity.HasIndex(value => value.ExternalReference).IsUnique().HasFilter("(external_reference is not null)");
             entity.Property(value => value.Id).HasColumnName("id");
+            entity.Property(value => value.Reference).HasColumnName("reference").HasMaxLength(24).ValueGeneratedOnAdd();
             entity.Property(value => value.FinanceAccountId).HasColumnName("finance_account_id");
             entity.Property(value => value.Amount).HasColumnName("amount").HasPrecision(18, 4);
             entity.Property(value => value.Direction).HasColumnName("direction").HasMaxLength(10).IsRequired();
@@ -140,11 +144,13 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
                 table.HasCheckConstraint("chk_finance_opening_status", "status in ('Draft','PendingReview','Posted','Rejected','Corrected')");
             });
             entity.HasKey(value => value.Id);
+            entity.HasIndex(value => value.Reference, "ux_finance_opening_balances_reference").IsUnique();
             entity.HasIndex(value => value.PostedEntryId).IsUnique().HasFilter("(posted_entry_id is not null)");
             entity.HasIndex(value => value.FinanceAccountId).IsUnique()
                 .HasDatabaseName("ux_finance_opening_one_root_per_account")
                 .HasFilter("(reverses_opening_balance_id is null and status <> 'Rejected')");
             entity.Property(value => value.Id).HasColumnName("id");
+            entity.Property(value => value.Reference).HasColumnName("reference").HasMaxLength(24).ValueGeneratedOnAdd();
             entity.Property(value => value.FinanceAccountId).HasColumnName("finance_account_id");
             entity.Property(value => value.Amount).HasColumnName("amount").HasPrecision(18, 4);
             entity.Property(value => value.Direction).HasColumnName("direction").HasMaxLength(10).HasDefaultValue("Credit");
@@ -193,9 +199,11 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
                 table.HasCheckConstraint("chk_finance_expense_other_description", "category <> 'Other' or length(trim(coalesce(description, ''))) > 0");
             });
             entity.HasKey(value => value.Id);
+            entity.HasIndex(value => value.Reference, "ux_finance_expenses_reference").IsUnique();
             entity.HasIndex(value => value.PostedFinanceLedgerEntryId).IsUnique().HasFilter("(posted_finance_ledger_entry_id is not null)");
             entity.HasIndex(value => value.ReplacedByExpenseId).IsUnique().HasFilter("(replaced_by_expense_id is not null)");
             entity.Property(value => value.Id).HasColumnName("id");
+            entity.Property(value => value.Reference).HasColumnName("reference").HasMaxLength(24).ValueGeneratedOnAdd();
             entity.Property(value => value.FinanceAccountId).HasColumnName("finance_account_id");
             entity.Property(value => value.Amount).HasColumnName("amount").HasPrecision(18, 4);
             entity.Property(value => value.Category).HasColumnName("category").HasMaxLength(60).IsRequired();
@@ -224,13 +232,14 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
             {
                 table.HasCheckConstraint("chk_c_level_withdrawal_amount", "amount > 0");
                 table.HasCheckConstraint("chk_c_level_withdrawal_status", "status in ('Draft','PendingReview','Posted','Rejected','Corrected')");
-                table.HasCheckConstraint("chk_c_level_withdrawal_reason", "length(trim(reason)) > 0");
             });
             entity.HasKey(value => value.Id);
+            entity.HasIndex(value => value.Reference, "ux_c_level_withdrawals_reference").IsUnique();
             entity.HasIndex(value => value.PostedFinanceLedgerEntryId).IsUnique().HasFilter("(posted_finance_ledger_entry_id is not null)");
             entity.HasIndex(value => value.ReplacedByWithdrawalId).IsUnique().HasFilter("(replaced_by_withdrawal_id is not null)");
             entity.HasIndex(value => new { value.AssignedToCLevelUserId, value.Status });
             entity.Property(value => value.Id).HasColumnName("id");
+            entity.Property(value => value.Reference).HasColumnName("reference").HasMaxLength(24).ValueGeneratedOnAdd();
             entity.Property(value => value.AssignedToCLevelUserId).HasColumnName("assigned_to_c_level_user_id");
             entity.Property(value => value.AssignedByUserId).HasColumnName("assigned_by_user_id");
             entity.Property(value => value.FinanceAccountId).HasColumnName("finance_account_id");
@@ -284,9 +293,11 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
                 table.HasCheckConstraint("chk_finance_transfer_accounts", "source_account_id <> destination_account_id");
             });
             entity.HasKey(value => value.Id);
+            entity.HasIndex(value => value.Reference, "ux_finance_transfers_reference").IsUnique();
             entity.HasIndex(value => value.ClientRequestId).IsUnique();
             entity.HasIndex(value => value.ExternalReference).IsUnique().HasFilter("(external_reference is not null)");
             entity.Property(value => value.Id).HasColumnName("id");
+            entity.Property(value => value.Reference).HasColumnName("reference").HasMaxLength(24).ValueGeneratedOnAdd();
             entity.Property(value => value.ClientRequestId).HasColumnName("client_request_id");
             entity.Property(value => value.SourceAccountId).HasColumnName("source_account_id");
             entity.Property(value => value.DestinationAccountId).HasColumnName("destination_account_id");
@@ -307,9 +318,11 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
         {
             entity.ToTable("c_level_withdrawal_repayments", "finance", table => table.HasCheckConstraint("chk_withdrawal_repayment_amount", "amount > 0"));
             entity.HasKey(value => value.Id);
+            entity.HasIndex(value => value.Reference, "ux_c_level_withdrawal_repayments_reference").IsUnique();
             entity.HasIndex(value => value.ClientRequestId).IsUnique();
             entity.HasIndex(value => value.ExternalReference).IsUnique().HasFilter("(external_reference is not null)");
             entity.Property(value => value.Id).HasColumnName("id");
+            entity.Property(value => value.Reference).HasColumnName("reference").HasMaxLength(24).ValueGeneratedOnAdd();
             entity.Property(value => value.ClientRequestId).HasColumnName("client_request_id");
             entity.Property(value => value.WithdrawalId).HasColumnName("withdrawal_id");
             entity.Property(value => value.FinanceAccountId).HasColumnName("finance_account_id");
@@ -378,6 +391,72 @@ public sealed class FinanceDbContext(DbContextOptions<FinanceDbContext> options)
             entity.Property(value => value.ResolutionNote).HasColumnName("resolution_note").HasMaxLength(1000);
             entity.HasOne(value => value.Package).WithMany(value => value.Rows).HasForeignKey(value => value.PackageId).OnDelete(DeleteBehavior.Restrict);
         });
+    }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        AssignInMemoryReferences();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        AssignInMemoryReferences();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void AssignInMemoryReferences()
+    {
+        if (Database.IsRelational())
+        {
+            return;
+        }
+
+        AssignSequential(FinanceAccounts, "ACC", e => e.AccountCode, (e, v) => e.AccountCode = v);
+        AssignSequential(FinanceExpenses, "EXP", e => e.Reference, (e, v) => e.Reference = v);
+        AssignSequential(CLevelWithdrawals, "WDR", e => e.Reference, (e, v) => e.Reference = v);
+        AssignSequential(CLevelWithdrawalRepayments, "RPY", e => e.Reference, (e, v) => e.Reference = v);
+        AssignSequential(FinanceTransfers, "TRF", e => e.Reference, (e, v) => e.Reference = v);
+        AssignSequential(FinanceOpeningBalances, "FOB", e => e.Reference, (e, v) => e.Reference = v);
+        AssignSequential(FinanceLedgerEntries, "FLE", e => e.Reference, (e, v) => e.Reference = v);
+    }
+
+    private void AssignSequential<TEntity>(
+        DbSet<TEntity> dbSet,
+        string prefix,
+        Func<TEntity, string?> getter,
+        Action<TEntity, string> setter)
+        where TEntity : class
+    {
+        var pending = ChangeTracker.Entries<TEntity>()
+            .Where(e => e.State == EntityState.Added && string.IsNullOrWhiteSpace(getter(e.Entity)))
+            .ToList();
+        if (pending.Count == 0)
+        {
+            return;
+        }
+
+        var tokenPrefix = $"{prefix}-";
+        var next = dbSet.Local
+            .Select(entity => ParseSequentialNumber(getter(entity), tokenPrefix))
+            .DefaultIfEmpty(0L)
+            .Max();
+
+        foreach (var entry in pending)
+        {
+            next++;
+            setter(entry.Entity, $"{tokenPrefix}{next:D12}");
+        }
+    }
+
+    private static long ParseSequentialNumber(string? value, string prefix)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return 0L;
+        }
+
+        return long.TryParse(value[prefix.Length..], out var parsed) ? parsed : 0L;
     }
 
 }

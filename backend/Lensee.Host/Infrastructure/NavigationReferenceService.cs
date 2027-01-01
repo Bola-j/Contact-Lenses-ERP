@@ -67,12 +67,15 @@ public sealed class NavigationReferenceService
         {
             "stockbalance" => new("#/inventory", "stock-balance", LenseePermissions.InventoryRead, "Open inventory balance"),
             "inventorybatch" => new("#/inventory", "inventory-batch", LenseePermissions.InventoryRead, "Open inventory batch"),
-            "operation" => new("#/operations", "operation", LenseePermissions.OperationsRead, "Open operation"),
-            "paymentlog" or "paymentsublog" or "cashrecord" or "financialadjustment" => new("#/payments", "payment", LenseePermissions.PaymentsRead, "Open payment"),
+            "operation" or "operationcorrection" or "operationcorrectionproposal" => new("#/operations", "operation", LenseePermissions.OperationsRead, "Open operation"),
+            "payment" or "paymentlog" or "paymentsublog" or "paymentcollection" or "cashrecord" or "financialadjustment" => new("#/payments", "payment", LenseePermissions.PaymentsRead, "Open payment"),
             "stocktake" => new("#/stocktakes", "stocktake", LenseePermissions.OperationsRead, "Open stocktake"),
             "supplyshipment" => new("#/supply", "supply-shipment", LenseePermissions.SupplyRead, "Open shipment"),
-            "merchant" => new("#/crm", "merchant", LenseePermissions.OperationsRead, "Open merchant"),
+            "merchant" or "representative" => new("#/crm", "merchant", LenseePermissions.OperationsRead, "Open merchant"),
             "merchantexpiryrecall" => new("#/notifications", "merchant-expiry-recall", LenseePermissions.OperationsRead, "Open merchant recall"),
+            "financeaccount" or "financeexpense" or "clevelwithdrawal" or "clevelwithdrawalrepayment" or "financetransfer" or "financeopeningbalance" or "financeledgerentry" => new("#/finance", "finance", LenseePermissions.FinanceRead, "Open finance"),
+            "product" or "sku" or "productsku" or "brand" or "category" => new("#/catalog", "catalog", LenseePermissions.CatalogRead, "Open catalog"),
+            "user" => new("#/admin", "user", LenseePermissions.UsersRead, "Open user"),
             "exportlog" or "export" or "reports" => new("#/reports", "export", LenseePermissions.ReportsRead, "Open export"),
             _ => default!
         };
@@ -118,6 +121,9 @@ public sealed class NavigationReferenceService
         "stocktake" => "stocktake",
         "supply-shipment" => "supplyshipment",
         "merchant" => "merchant",
+        "finance" => "financeaccount",
+        "catalog" => "product",
+        "user" => "user",
         "merchant-expiry-recall" => "merchantexpiryrecall",
         "export" => "exportlog",
         _ => string.Empty

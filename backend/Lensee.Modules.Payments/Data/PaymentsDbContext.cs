@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace Lensee.Modules.Payments.Data;
 
@@ -46,8 +48,6 @@ public partial class PaymentsDbContext : DbContext
     public virtual DbSet<MerchantAccountCollectionDraft> MerchantAccountCollectionDrafts { get; set; }
 
     public virtual DbSet<PaymentAuditEvent> PaymentAuditEvents { get; set; }
-    public virtual DbSet<MerchantFinancialClosureProposal> MerchantFinancialClosureProposals { get; set; }
-    public virtual DbSet<MerchantFinancialClosureItem> MerchantFinancialClosureItems { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -57,7 +57,7 @@ public partial class PaymentsDbContext : DbContext
         {
             entity.ToTable("return_entitlements", "payments", table =>
             {
-                table.HasCheckConstraint("chk_return_entitlement_status", "status in ('PendingValuation','Held','Reserved','Settled','Cancelled')");
+                table.HasCheckConstraint("chk_return_entitlement_status", "status in ('PendingValuation','Held','Reserved','Settled','NoSettlementRequired','Cancelled')");
                 table.HasCheckConstraint("chk_return_entitlement_amounts", "normal_amount >= 0 and exception_amount >= 0 and reserved_amount >= 0 and settled_amount >= 0 and reserved_amount + settled_amount <= normal_amount + exception_amount");
                 table.HasCheckConstraint("chk_return_entitlement_beneficiary", "beneficiary_kind in ('Merchant','Anonymous')");
             });
@@ -159,49 +159,6 @@ public partial class PaymentsDbContext : DbContext
             entity.Property(x => x.ReturnSettlementScope).HasColumnName("return_settlement_scope").HasMaxLength(30);
             entity.Property(x => x.TransferFeeAmount).HasColumnName("transfer_fee_amount").HasPrecision(18, 4);
             entity.HasIndex(x => x.ReturnEntitlementId).HasFilter("(return_entitlement_id IS NOT NULL)");
-        });
-
-        modelBuilder.Entity<MerchantFinancialClosureProposal>(entity =>
-        {
-            entity.ToTable("merchant_financial_closure_proposals", "payments", table =>
-            {
-                table.HasCheckConstraint("chk_financial_closure_proposal_status", "status in ('PendingAdminReview','PartiallyApproved','Approved','Rejected')");
-            });
-            entity.HasKey(x => x.Id);
-            entity.HasIndex(x => new { x.AccountId, x.Status });
-            entity.HasIndex(x => new { x.AccountId, x.IdempotencyKey }).IsUnique().HasFilter("(idempotency_key IS NOT NULL)");
-            entity.Property(x => x.Id).HasColumnName("id").HasDefaultValueSql("uuid_generate_v4()");
-            entity.Property(x => x.AccountId).HasColumnName("account_id");
-            entity.Property(x => x.Status).HasColumnName("status").HasMaxLength(40).HasDefaultValue("PendingAdminReview");
-            entity.Property(x => x.SubmittedBy).HasColumnName("submitted_by");
-            entity.Property(x => x.SubmittedAt).HasColumnName("submitted_at").HasColumnType("timestamp without time zone").HasDefaultValueSql("CURRENT_TIMESTAMP");
-            entity.Property(x => x.ReviewedBy).HasColumnName("reviewed_by");
-            entity.Property(x => x.ReviewedAt).HasColumnName("reviewed_at").HasColumnType("timestamp without time zone");
-            entity.Property(x => x.ReviewReason).HasColumnName("review_reason");
-            entity.Property(x => x.Notes).HasColumnName("notes");
-            entity.Property(x => x.IdempotencyKey).HasColumnName("idempotency_key").HasMaxLength(200);
-            entity.HasMany(x => x.Items).WithOne(x => x.Proposal).HasForeignKey(x => x.ProposalId).OnDelete(DeleteBehavior.Cascade);
-        });
-        modelBuilder.Entity<MerchantFinancialClosureItem>(entity =>
-        {
-            entity.ToTable("merchant_financial_closure_items", "payments", table =>
-            {
-                table.HasCheckConstraint("chk_financial_closure_item_decision", "decision in ('Pending','Approved','Rejected')");
-                table.HasCheckConstraint("chk_financial_closure_item_amount", "settlement_amount >= 0 and remaining_amount >= 0");
-            });
-            entity.HasKey(x => x.Id);
-            entity.HasIndex(x => new { x.ProposalId, x.OperationId }).IsUnique();
-            entity.HasIndex(x => x.OperationId).IsUnique().HasFilter("(decision = 'Pending')");
-            entity.Property(x => x.Id).HasColumnName("id").HasDefaultValueSql("uuid_generate_v4()");
-            entity.Property(x => x.ProposalId).HasColumnName("proposal_id");
-            entity.Property(x => x.OperationId).HasColumnName("operation_id");
-            entity.Property(x => x.OperationNumber).HasColumnName("operation_number").HasMaxLength(50).IsRequired();
-            entity.Property(x => x.SettlementAmount).HasColumnName("settlement_amount").HasPrecision(18, 4);
-            entity.Property(x => x.RemainingAmount).HasColumnName("remaining_amount").HasPrecision(18, 4);
-            entity.Property(x => x.Decision).HasColumnName("decision").HasMaxLength(20).HasDefaultValue("Pending");
-            entity.Property(x => x.RejectionReason).HasColumnName("rejection_reason");
-            entity.Property(x => x.DecidedBy).HasColumnName("decided_by");
-            entity.Property(x => x.DecidedAt).HasColumnName("decided_at").HasColumnType("timestamp without time zone");
         });
 
         modelBuilder.Entity<CashRecord>(entity =>
@@ -517,6 +474,7 @@ public partial class PaymentsDbContext : DbContext
             entity.Property(value => value.TransactionReference).HasMaxLength(200).HasColumnName("transaction_reference");
             entity.Property(value => value.FinanceAccountId).HasColumnName("finance_account_id");
             entity.Property(value => value.AllocationsJson).HasColumnType("jsonb").HasColumnName("allocations_json");
+            entity.Property(value => value.ApprovalFifoEffectJson).HasColumnType("jsonb").HasColumnName("approval_fifo_effect_json");
             entity.Property(value => value.Notes).HasColumnName("notes");
             entity.Property(value => value.Status).HasMaxLength(50).HasColumnName("status");
             entity.Property(value => value.DraftedBy).HasColumnName("drafted_by");
@@ -708,7 +666,148 @@ public partial class PaymentsDbContext : DbContext
             entity.Property(value => value.CalculatedAt).HasColumnType("timestamp without time zone").HasColumnName("calculated_at");
         });
 
+        ConfigureCanonicalReference<MainPaymentLog>(modelBuilder, "ux_main_payment_logs_reference");
+        ConfigureCanonicalReference<MerchantAccountCollectionDraft>(modelBuilder, "ux_merchant_collection_drafts_reference");
+        ConfigureCanonicalReference<InstallmentSubLog>(modelBuilder, "ux_installment_sub_logs_reference");
+        ConfigureCanonicalReference<CashRecord>(modelBuilder, "ux_cash_records_reference");
+        ConfigureCanonicalReference<FinancialAdjustment>(modelBuilder, "ux_financial_adjustments_reference");
+
         OnModelCreatingPartial(modelBuilder);
+    }
+
+    private static readonly SemaphoreSlim InMemoryReferenceGate = new(1, 1);
+    private static readonly Regex CanonicalReferenceSequenceRegex = new("^[A-Z]+-([0-9]{12})$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static void ConfigureCanonicalReference<TEntity>(ModelBuilder modelBuilder, string uniqueIndexName) where TEntity : class
+    {
+        var entity = modelBuilder.Entity<TEntity>();
+        var property = entity.Property<string>("Reference")
+            .HasColumnName("reference")
+            .HasMaxLength(24)
+            .IsRequired()
+            .ValueGeneratedOnAdd();
+        property.Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);
+        entity.HasIndex("Reference").IsUnique().HasDatabaseName(uniqueIndexName);
+    }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        if (!Database.IsRelational())
+        {
+            InMemoryReferenceGate.Wait();
+            try
+            {
+                ApplyInMemoryCanonicalReferences();
+                return base.SaveChanges(acceptAllChangesOnSuccess);
+            }
+            finally
+            {
+                InMemoryReferenceGate.Release();
+            }
+        }
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsRelational())
+        {
+            await InMemoryReferenceGate.WaitAsync(cancellationToken);
+            try
+            {
+                ApplyInMemoryCanonicalReferences();
+                return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+            }
+            finally
+            {
+                InMemoryReferenceGate.Release();
+            }
+        }
+        return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void ApplyInMemoryCanonicalReferences()
+    {
+        ChangeTracker.DetectChanges();
+
+        foreach (var entry in ChangeTracker.Entries().Where(e => e.State == EntityState.Modified))
+        {
+            if (entry.Entity is MainPaymentLog or MerchantAccountCollectionDraft or InstallmentSubLog or CashRecord or FinancialAdjustment)
+            {
+                var property = entry.Property("Reference");
+                var original = property.OriginalValue as string;
+                var current = property.CurrentValue as string;
+                if (!string.IsNullOrWhiteSpace(original) && !string.Equals(original, current, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException("Payment reference is immutable.");
+                }
+            }
+        }
+
+        var nextByKind = new Dictionary<string, long>(StringComparer.Ordinal);
+        long NextSequence(string kind)
+        {
+            if (nextByKind.TryGetValue(kind, out var cached))
+            {
+                nextByKind[kind] = cached + 1;
+                return cached;
+            }
+
+            IEnumerable<string?> existing = kind switch
+            {
+                "PAY" => MainPaymentLogs.AsNoTracking().Select(v => v.Reference).ToList()
+                    .Concat(ChangeTracker.Entries<MainPaymentLog>().Select(e => e.Entity.Reference)),
+                "COL" => MerchantAccountCollectionDrafts.AsNoTracking().Select(v => v.Reference).ToList()
+                    .Concat(ChangeTracker.Entries<MerchantAccountCollectionDraft>().Select(e => e.Entity.Reference)),
+                "SUB" => InstallmentSubLogs.AsNoTracking().Select(v => v.Reference).ToList()
+                    .Concat(ChangeTracker.Entries<InstallmentSubLog>().Select(e => e.Entity.Reference)),
+                "CASH" => CashRecords.AsNoTracking().Where(v => v.PaymentType != "CashRefund").Select(v => v.Reference).ToList()
+                    .Concat(ChangeTracker.Entries<CashRecord>().Where(e => e.Entity.PaymentType != "CashRefund").Select(e => e.Entity.Reference)),
+                "REF" => CashRecords.AsNoTracking().Where(v => v.PaymentType == "CashRefund").Select(v => v.Reference).ToList()
+                    .Concat(ChangeTracker.Entries<CashRecord>().Where(e => e.Entity.PaymentType == "CashRefund").Select(e => e.Entity.Reference)),
+                "ADJ" => FinancialAdjustments.AsNoTracking().Select(v => v.Reference).ToList()
+                    .Concat(ChangeTracker.Entries<FinancialAdjustment>().Select(e => e.Entity.Reference)),
+                _ => []
+            };
+
+            long max = 0;
+            foreach (var code in existing)
+            {
+                if (string.IsNullOrWhiteSpace(code)) continue;
+                var match = CanonicalReferenceSequenceRegex.Match(code);
+                if (match.Success && long.TryParse(match.Groups[1].Value, out var value) && value > max)
+                {
+                    max = value;
+                }
+            }
+
+            var next = max + 1;
+            nextByKind[kind] = next + 1;
+            return next;
+        }
+
+        foreach (var entry in ChangeTracker.Entries().Where(e => e.State == EntityState.Added))
+        {
+            switch (entry.Entity)
+            {
+                case MainPaymentLog pay when string.IsNullOrWhiteSpace(pay.Reference):
+                    pay.Reference = $"PAY-{NextSequence("PAY"):D12}";
+                    break;
+                case MerchantAccountCollectionDraft col when string.IsNullOrWhiteSpace(col.Reference):
+                    col.Reference = $"COL-{NextSequence("COL"):D12}";
+                    break;
+                case InstallmentSubLog sub when string.IsNullOrWhiteSpace(sub.Reference):
+                    sub.Reference = $"SUB-{NextSequence("SUB"):D12}";
+                    break;
+                case CashRecord cash when string.IsNullOrWhiteSpace(cash.Reference):
+                    var kind = cash.PaymentType == "CashRefund" ? "REF" : "CASH";
+                    cash.Reference = $"{kind}-{NextSequence(kind):D12}";
+                    break;
+                case FinancialAdjustment adj when string.IsNullOrWhiteSpace(adj.Reference):
+                    adj.Reference = $"ADJ-{NextSequence("ADJ"):D12}";
+                    break;
+            }
+        }
     }
 
     partial void OnModelCreatingPartial(ModelBuilder modelBuilder);

@@ -104,7 +104,7 @@ test("roles: every seeded role has the expected navigation and warehouse scope",
 test("permissions: direct API requests are rejected for forbidden roles", async ({ page }) => {
   await login(page, users.clevel);
   await expectApiForbidden(page, "POST", "/api/v1/catalog/brands", { name: "Forbidden CLevel Brand" });
-  await expectApiForbidden(page, "POST", "/api/v1/payments/initialize", { operationId: "00000000-0000-0000-0000-000000000000" });
+  await expectApiForbidden(page, "POST", "/api/v1/payments/00000000-0000-0000-0000-000000000000/assign", { accountantUserId: "00000000-0000-0000-0000-000000000000" });
   await logout(page);
 
   await login(page, users.accountant);
@@ -209,7 +209,7 @@ test("roles: API function matrix matches every seeded user's permissions", async
       ["POST", "/api/v1/catalog/brands", { name: "Forbidden C-Level Brand" }],
       ["POST", "/api/v1/supply/shipments", {}],
       ["POST", "/api/v1/crm/merchants", { businessName: "Forbidden", contactPersonName: "Forbidden" }],
-      ["POST", "/api/v1/payments/initialize", { operationId: "00000000-0000-0000-0000-000000000000" }],
+      ["POST", "/api/v1/payments/00000000-0000-0000-0000-000000000000/assign", { accountantUserId: "00000000-0000-0000-0000-000000000000" }],
       ["POST", "/api/v1/alerts/run/low-stock", null]
     ],
     accountant: [
@@ -217,25 +217,25 @@ test("roles: API function matrix matches every seeded user's permissions", async
       ["POST", "/api/v1/inventory/receipts", {}],
       ["POST", "/api/v1/crm/merchants", { businessName: "Forbidden", contactPersonName: "Forbidden" }],
       ["POST", "/api/v1/operations", {}],
-      ["POST", "/api/v1/payments/initialize", { operationId: "00000000-0000-0000-0000-000000000000" }],
+      ["POST", "/api/v1/payments/00000000-0000-0000-0000-000000000000/assign", { accountantUserId: "00000000-0000-0000-0000-000000000000" }],
       ["POST", "/api/v1/alerts/run/low-stock", null]
     ],
     roxyClerk: [
       ["POST", "/api/v1/catalog/brands", { name: "Forbidden Clerk Brand" }],
       ["POST", "/api/v1/inventory/receipts", {}],
-      ["POST", "/api/v1/payments/initialize", { operationId: "00000000-0000-0000-0000-000000000000" }],
+      ["POST", "/api/v1/payments/00000000-0000-0000-0000-000000000000/assign", { accountantUserId: "00000000-0000-0000-0000-000000000000" }],
       ["POST", "/api/v1/alerts/run/low-stock", null]
     ],
     retailClerk: [
       ["POST", "/api/v1/catalog/brands", { name: "Forbidden Clerk Brand" }],
       ["POST", "/api/v1/inventory/receipts", {}],
-      ["POST", "/api/v1/payments/initialize", { operationId: "00000000-0000-0000-0000-000000000000" }],
+      ["POST", "/api/v1/payments/00000000-0000-0000-0000-000000000000/assign", { accountantUserId: "00000000-0000-0000-0000-000000000000" }],
       ["POST", "/api/v1/alerts/run/low-stock", null]
     ],
     onlineClerk: [
       ["POST", "/api/v1/catalog/brands", { name: "Forbidden Clerk Brand" }],
       ["POST", "/api/v1/inventory/receipts", {}],
-      ["POST", "/api/v1/payments/initialize", { operationId: "00000000-0000-0000-0000-000000000000" }],
+      ["POST", "/api/v1/payments/00000000-0000-0000-0000-000000000000/assign", { accountantUserId: "00000000-0000-0000-0000-000000000000" }],
       ["POST", "/api/v1/alerts/run/low-stock", null]
     ]
   };
@@ -263,7 +263,7 @@ test("roles: API function matrix matches every seeded user's permissions", async
   for (const [method, path, body] of [
     ["POST", "/api/v1/catalog/brands", { name: "" }],
     ["POST", "/api/v1/inventory/receipts", {}],
-    ["POST", "/api/v1/payments/initialize", { operationId: "00000000-0000-0000-0000-000000000000" }],
+    ["POST", "/api/v1/payments/00000000-0000-0000-0000-000000000000/assign", { accountantUserId: "00000000-0000-0000-0000-000000000000" }],
     ["POST", "/api/v1/alerts/run/low-stock", null]
   ]) {
     const response = await apiRequest(page, method, path, body);

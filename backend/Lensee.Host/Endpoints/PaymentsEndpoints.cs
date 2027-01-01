@@ -66,8 +66,7 @@ public static class PaymentsEndpoints
 
         group.MapGet("/", ListPaymentLogsAsync).RequireAuthorization("payments.read");
         group.MapGet("/history", ListPaymentHistoryAsync).RequireAuthorization("payments.read");
-        group.MapGet("/merchant-account-payments", ListPaymentLogsAsync).RequireAuthorization("payments.read");
-        group.MapGet("/merchant-account-payments/history", ListPaymentHistoryAsync).RequireAuthorization("payments.read");
+        group.MapGet("/references/{reference}", ResolvePaymentReferenceAsync).RequireAuthorization("payments.read");
         group.MapGet("/other-payments", ListPaymentLogsAsync).RequireAuthorization("payments.read");
         group.MapGet("/other-payments/history", ListPaymentHistoryAsync).RequireAuthorization("payments.read");
         group.MapGet("/collection-work", ListCollectionWorkAsync).RequireAuthorization("payments.read");
@@ -84,11 +83,6 @@ public static class PaymentsEndpoints
         group.MapGet("/merchant-accounts/{merchantId:guid}", GetMerchantAccountAsync).RequireAuthorization("payments.read");
         group.MapGet("/merchant-accounts/{merchantId:guid}/statement", GetMerchantStatementAsync).RequireAuthorization("payments.read");
         group.MapGet("/merchant-accounts/{merchantId:guid}/orders", GetMerchantOrdersAsync).RequireAuthorization("payments.read");
-        group.MapGet("/merchant-accounts/{merchantId:guid}/financial-closure/eligible", ListEligibleFinancialClosuresAsync).RequireAuthorization("payments.read");
-        group.MapGet("/financial-closure/proposals", ListFinancialClosureProposalsAsync).RequireAuthorization("payments.read");
-        group.MapGet("/merchant-accounts/{merchantId:guid}/financial-closure/proposals", ListMerchantFinancialClosureProposalsAsync).RequireAuthorization("payments.read");
-        group.MapPost("/merchant-accounts/{merchantId:guid}/financial-closure/proposals", CreateFinancialClosureProposalAsync).RequireAuthorization("payments.draft");
-        group.MapPost("/financial-closure/proposals/{id:guid}/review", ReviewFinancialClosureProposalAsync).RequireAuthorization("payments.approve");
         group.MapGet("/merchant-accounts/{merchantId:guid}/collections/preview", PreviewMerchantCollectionAsync).RequireAuthorization("payments.read");
         group.MapPost("/merchant-accounts/{merchantId:guid}/opening-balances", CreateOpeningBalanceAsync).RequireAuthorization("payments.draft");
         group.MapGet("/merchant-accounts/{merchantId:guid}/opening-balances", ListMerchantOpeningBalancesAsync).RequireAuthorization("payments.read");
@@ -100,6 +94,7 @@ public static class PaymentsEndpoints
         group.MapPost("/merchant-account-collections/{id:guid}/reject", RejectMerchantAccountCollectionAsync).RequireAuthorization("payments.approve");
         group.MapPost("/merchant-account-collections/{id:guid}/submit", SubmitMerchantAccountCollectionAsync).RequireAuthorization("payments.draft");
         group.MapGet("/audit", ListPaymentAuditAsync).RequireAuthorization("payments.read");
+        group.MapGet("/history-records", ListPaymentHistoryRecordsAsync).RequireAuthorization("payments.read");
         group.MapPost("/merchant-accounts/{merchantId:guid}/refund-requests", RequestMerchantRefundAsync).RequireAuthorization("payments.write");
         group.MapPost("/merchant-accounts/refund-requests/{id:guid}/approve", ApproveMerchantRefundAsync).RequireAuthorization("payments.adjustments.approve");
         group.MapPost("/merchant-accounts/refund-requests/{id:guid}/payout", PayoutMerchantRefundAsync).RequireAuthorization("payments.write");
@@ -108,7 +103,6 @@ public static class PaymentsEndpoints
         group.MapPut("/merchant-account-classification-settings", UpdateMerchantAccountClassificationSettingsAsync).RequireAuthorization("settings.write");
         group.MapGet("/{id:guid}", GetPaymentLogAsync).RequireAuthorization("payments.read");
         group.MapGet("/merchants/{merchantId:guid}/balance", GetMerchantBalanceAsync).RequireAuthorization("payments.read");
-        group.MapPost("/initialize", InitializePaymentLogAsync).RequireAuthorization("payments.write");
         group.MapPost("/{id:guid}/assign", AssignPaymentLogAsync).RequireAuthorization("payments.write");
         group.MapPost("/{id:guid}/sub-logs", DraftSubLogAsync).RequireAuthorization("payments.draft");
         group.MapPost("/sub-logs/{id:guid}/approve", ApproveSubLogAsync).RequireAuthorization("payments.approve");
@@ -121,6 +115,7 @@ public static class PaymentsEndpoints
         group.MapPost("/return-entitlements/{id:guid}/valuations", ValueReturnEntitlementAsync).RequireAuthorization("payments.adjustments.request");
         group.MapPost("/return-entitlements/{id:guid}/reserve", ReserveReturnEntitlementAsync).RequireAuthorization("payments.adjustments.request");
         group.MapPost("/return-entitlements/{id:guid}/settlements", CreateReturnEntitlementSettlementAsync).RequireAuthorization("payments.adjustments.request");
+        group.MapPost("/return-entitlements/{id:guid}/gateway-refunds", RecordFailedDeliveryGatewayRefundAsync).RequireAuthorization("payments.adjustments.request");
         group.MapPost("/return-entitlements/{id:guid}/waivers", RequestReturnEntitlementWaiverAsync).RequireAuthorization("payments.adjustments.request");
         group.MapPost("/return-entitlement-waivers/{waiverId:guid}/approve", ApproveReturnEntitlementWaiverAsync).RequireAuthorization("payments.adjustments.request");
         group.MapPost("/return-entitlement-waivers/{waiverId:guid}/reject", RejectReturnEntitlementWaiverAsync).RequireAuthorization("payments.adjustments.request");
@@ -149,6 +144,7 @@ public static class PaymentsEndpoints
         PaymentsDbContext payments,
         FinanceDbContext finance,
         OperationsDbContext operations,
+        MerchantAccountService merchantAccountService,
         CancellationToken ct)
     {
         var logs = await payments.MainPaymentLogs.AsNoTracking()
@@ -171,17 +167,8 @@ public static class PaymentsEndpoints
             .Where(value => !value.IsDeleted && value.OperationType == Return && value.Status == Confirmed)
             .ToListAsync(ct);
         var operationRows = finalizedSales.Concat(confirmedReturns).ToList();
-        var obligations = await payments.MerchantOperationObligations.AsNoTracking()
-            .Where(value => value.Status == "Open" || value.Status == "Settled")
-            .Select(value => new
-            {
-                value.SourceType,
-                value.OriginalAmount,
-                Allocated = payments.EffectiveAllocations()
-                    .Where(allocation => allocation.ObligationId == value.Id)
-                    .Sum(allocation => (decimal?)allocation.Amount) ?? 0m
-            })
-            .ToListAsync(ct);
+        var merchantIds = await payments.MerchantReceivableAccounts.AsNoTracking().Select(value => value.MerchantId).ToListAsync(ct);
+        var accountProjections = (await merchantAccountService.GetSettlementProjectionsAsync(merchantIds, ct)).Values;
         var financeRows = await finance.FinanceLedgerEntries.AsNoTracking()
             .Where(value => value.Status == "Posted")
             .Select(value => new { value.Direction, value.Amount, value.MovementMethod, value.Category, value.SourceType })
@@ -204,9 +191,11 @@ public static class PaymentsEndpoints
                 adjustments.Where(value => value.PaymentLogId == log.Id),
                 cashRecords.Where(value => value.OperationId == log.OperationId))
         }).ToList();
-        var openingReceivable = obligations.Where(value => value.SourceType == "OpeningBalanceCharge").Sum(value => value.OriginalAmount);
-        var openingRemaining = obligations.Where(value => value.SourceType == "OpeningBalanceCharge").Sum(value => Math.Max(value.OriginalAmount - value.Allocated, 0m));
-        var erpMerchantRemaining = obligations.Where(value => value.SourceType != "OpeningBalanceCharge").Sum(value => Math.Max(value.OriginalAmount - value.Allocated, 0m));
+        var openingReceivable = await payments.MerchantOpeningBalanceCharges.AsNoTracking()
+            .Where(value => value.Status == "Posted")
+            .SumAsync(value => (decimal?)value.Amount, ct) ?? 0m;
+        var openingRemaining = accountProjections.Sum(value => value.OpeningRemaining);
+        var erpMerchantRemaining = accountProjections.Sum(value => value.RemainingByOperation.Values.Sum() + value.AccountOnlyDue);
         var actualPaymentCredits = financeRows.Where(value => value.Direction == FinanceLedgerService.Credit && value.SourceType is "MerchantCollection" or "CashRecord" or "InstallmentSubLog").ToList();
         var cash = actualPaymentCredits.Where(value => value.MovementMethod == "CashHandToHand").Sum(value => value.Amount) - financeRows.Where(value => value.Direction == FinanceLedgerService.Debit && value.Category == "CashRefund" && value.MovementMethod == "CashHandToHand").Sum(value => value.Amount);
         var bank = actualPaymentCredits.Where(value => value.MovementMethod is "CashTransaction" or "BankTransfer").Sum(value => value.Amount) - financeRows.Where(value => value.Direction == FinanceLedgerService.Debit && value.Category == "CashRefund" && value.MovementMethod is "CashTransaction" or "BankTransfer").Sum(value => value.Amount);
@@ -362,12 +351,11 @@ public static class PaymentsEndpoints
         await using var idempotency = await paymentIdempotencyService.StartAsync(idempotencyKey,
             $"POST /api/v1/payments/merchant-accounts/{merchantId}/opening-balances", request, cancellationToken);
         if (idempotency.Result is not null) return idempotency.Result;
-        if (request.Amount <= 0 || string.IsNullOrWhiteSpace(request.Description))
+        if (request.Amount <= 0)
         {
             return await PaymentIdempotencyService.AbortAsync(idempotency, Results.ValidationProblem(new Dictionary<string, string[]>
             {
-                [nameof(request.Amount)] = request.Amount <= 0 ? ["Opening balance amount must be greater than zero."] : [],
-                [nameof(request.Description)] = string.IsNullOrWhiteSpace(request.Description) ? ["A reason is required for an opening balance."] : []
+                [nameof(request.Amount)] = ["Opening balance amount must be greater than zero."]
             }));
         }
 
@@ -393,7 +381,7 @@ public static class PaymentsEndpoints
             MerchantId = merchantId,
             Amount = request.Amount,
             AsOfDate = request.AsOfDate,
-            Description = request.Description.Trim(),
+            Description = request.Description?.Trim() ?? string.Empty,
             Status = request.SubmitForReview ? "PendingReview" : "Draft",
             CreatedBy = currentUser.UserId ?? Guid.Empty,
             CreatedAt = now,
@@ -488,17 +476,18 @@ public static class PaymentsEndpoints
         var statement = await merchantAccountService.GetStatementAsync(merchantId, take ?? 200, cancellationToken, from, to);
         var operationIds = statement.Where(value => value.OperationId.HasValue).Select(value => value.OperationId!.Value).Distinct().ToArray();
         var paymentIds = statement.Where(value => value.PaymentId.HasValue).Select(value => value.PaymentId!.Value).Distinct().ToArray();
+        var referenceRecordIds = statement.Select(value => value.SourceId)
+            .Concat(paymentIds)
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .ToArray();
         var actorIds = statement.Select(value => value.PostedBy).Where(value => value != Guid.Empty).Distinct().ToArray();
         var operationReferences = operationIds.Length == 0
             ? new Dictionary<Guid, string>()
             : await operationsDbContext.OperationLogs.AsNoTracking()
                 .Where(value => operationIds.Contains(value.Id))
                 .ToDictionaryAsync(value => value.Id, value => value.OperationNumber, cancellationToken);
-        var paymentReferences = paymentIds.Length == 0
-            ? new Dictionary<Guid, string>()
-            : await paymentsDbContext.MainPaymentLogs.AsNoTracking()
-                .Where(value => paymentIds.Contains(value.Id))
-                .ToDictionaryAsync(value => value.Id, value => $"PAY-{value.Id:N}"[..12].ToUpperInvariant(), cancellationToken);
+        var paymentReferences = await PaymentReferenceService.GetReferencesByRecordIdsAsync(paymentsDbContext, referenceRecordIds, cancellationToken);
         var actorNames = actorIds.Length == 0
             ? new Dictionary<Guid, string>()
             : await identityDbContext.Users.AsNoTracking()
@@ -509,17 +498,27 @@ public static class PaymentsEndpoints
         {
             var references = new List<string>(2);
             if (row.OperationId is { } operationId && operationReferences.TryGetValue(operationId, out var operationNumber)) references.Add(operationNumber);
-            if (row.PaymentId is { } paymentId && paymentReferences.TryGetValue(paymentId, out var paymentReference)) references.Add(paymentReference);
+            string? paymentReference = null;
+            if (paymentReferences.TryGetValue(row.SourceId, out var sourceCanonicalRef))
+            {
+                paymentReference = sourceCanonicalRef;
+            }
+            else if (row.PaymentId is { } paymentId && paymentReferences.TryGetValue(paymentId, out var logCanonicalRef))
+            {
+                paymentReference = logCanonicalRef;
+            }
+            if (!string.IsNullOrWhiteSpace(paymentReference)) references.Add(paymentReference);
             var sourceReference = references.Count > 0
                 ? string.Join(" · ", references)
                 : row.EntryType == "Collection" ? "Account collection" : "Related account activity";
+            var externalReference = PaymentReferenceService.FormatExternalTransactionReference(row.PaymentMethod, row.TransactionReference);
 
             return new MerchantStatementDisplayRow(
                 row.Id, row.Sequence, row.PostedAt, row.EntryType, DescribeMerchantEntry(row.EntryType),
                 row.OperationId, row.PaymentId, sourceReference,
                 row.DebitAmount, row.CreditAmount, row.RunningBalance,
-                row.PaymentMethod, DescribeMovementMethod(row.PaymentMethod), row.TransactionReference, row.Status,
-                row.Notes, actorNames.GetValueOrDefault(row.PostedBy, "Historical record"));
+                row.PaymentMethod, DescribeMovementMethod(row.PaymentMethod), externalReference, row.Status,
+                row.Notes, actorNames.GetValueOrDefault(row.PostedBy, "Historical record"), paymentReference);
         }).ToList();
         if (includeSummary != true) return Results.Ok(displayRows);
         var opening = await merchantAccountService.GetOpeningBalanceAsync(merchantId, from, cancellationToken);
@@ -531,6 +530,7 @@ public static class PaymentsEndpoints
         Guid merchantId,
         OperationsDbContext operationsDbContext,
         PaymentsDbContext paymentsDbContext,
+        MerchantAccountService merchantAccountService,
         CancellationToken cancellationToken)
     {
         var operations = await operationsDbContext.OperationLogs.AsNoTracking()
@@ -543,7 +543,6 @@ public static class PaymentsEndpoints
                 value.OperationNumber,
                 value.OperationType,
                 value.Status,
-                value.FinancialClosureStatus,
                 Date = value.ConfirmedAt ?? value.CreatedAt,
                 Lines = value.OperationLines.Select(line => new MerchantOrderLineResponse(line.ProductNameSnapshot, line.SkuCodeSnapshot, line.Quantity)).ToList()
             })
@@ -556,16 +555,7 @@ public static class PaymentsEndpoints
             .Where(value => value.OperationId.HasValue && operationIds.Contains(value.OperationId.Value) && value.Status == "Posted")
             .Select(value => new { value.OperationId, value.EntryType, value.DebitAmount, value.CreditAmount })
             .ToListAsync(cancellationToken);
-        var obligations = await paymentsDbContext.MerchantOperationObligations.AsNoTracking()
-            .Where(value => value.OperationId.HasValue && operationIds.Contains(value.OperationId.Value))
-            .Select(value => new { value.Id, value.OperationId })
-            .ToListAsync(cancellationToken);
-        var allocationTotals = await paymentsDbContext.EffectiveCreditAllocations().AsNoTracking()
-            .Where(value => obligations.Select(item => item.Id).Contains(value.ObligationId))
-            .Where(value => value.Obligation.OperationId.HasValue)
-            .GroupBy(value => new { AllocatedOperationId = value.Obligation.OperationId!.Value, value.Entry.EntryType, EntryOperationId = value.Entry.OperationId })
-            .Select(group => new { group.Key.AllocatedOperationId, group.Key.EntryType, group.Key.EntryOperationId, Amount = group.Sum(value => value.Amount) })
-            .ToListAsync(cancellationToken);
+        var projection = await merchantAccountService.GetSettlementProjectionAsync(merchantId, cancellationToken);
 
         var result = operations.Select(operation =>
         {
@@ -573,257 +563,18 @@ public static class PaymentsEndpoints
             var saleTotal = related.Where(value => value.EntryType == "SaleCharge").Sum(value => value.DebitAmount);
             var acceptedReturns = related.Where(value => value.EntryType is "ReturnCredit" or "ExchangeCredit").Sum(value => value.CreditAmount);
             var additionalCharges = related.Where(value => value.EntryType is "ExchangeSurcharge" or "AdditionalCharge").Sum(value => value.DebitAmount);
-            var amountReductions = related.Where(value => value.EntryType == "BalanceReduction").Sum(value => value.CreditAmount)
-                + allocationTotals.Where(value => value.AllocatedOperationId == operation.Id && value.EntryType == "BalanceReduction" && value.EntryOperationId != operation.Id).Sum(value => value.Amount);
+            var amountReductions = related.Where(value => value.EntryType == "BalanceReduction").Sum(value => value.CreditAmount);
             var refunds = related.Where(value => value.EntryType == "RefundPayout").Sum(value => value.DebitAmount);
-            var collectionsAllocated = allocationTotals.Where(value => value.AllocatedOperationId == operation.Id && value.EntryType == "Collection").Sum(value => value.Amount);
-            // A cash refund is a Treasury payout, not a settlement credit. It
-            // must not make an operation appear settled or closure-eligible.
-            var remaining = Math.Max(saleTotal + additionalCharges - acceptedReturns - amountReductions - collectionsAllocated, 0m);
+            // This is the current account settlement attributed to the sale by
+            // opening-first FIFO, regardless of the originating collection link.
+            var liability = projection?.SettlementLiabilityByOperation.GetValueOrDefault(operation.Id) ?? saleTotal + additionalCharges;
+            var remaining = projection?.RemainingByOperation.GetValueOrDefault(operation.Id) ?? saleTotal + additionalCharges;
+            var collectionsAllocated = Math.Max(liability - remaining, 0m);
             return new MerchantOrderResponse(operation.Id, operation.OperationNumber, operation.OperationType, operation.Status, operation.Date, operation.Lines,
-                saleTotal, collectionsAllocated, acceptedReturns, additionalCharges, amountReductions, refunds, remaining, operation.FinancialClosureStatus);
+                saleTotal, collectionsAllocated, acceptedReturns, additionalCharges, amountReductions, refunds, remaining);
         }).ToList();
         return Results.Ok(result);
     }
-
-    private static async Task<IResult> ListEligibleFinancialClosuresAsync(Guid merchantId, PaymentsDbContext payments, OperationsDbContext operations, CancellationToken ct)
-    {
-        var account = await payments.MerchantReceivableAccounts.AsNoTracking().FirstOrDefaultAsync(x => x.MerchantId == merchantId, ct);
-        if (account is null) return Results.Ok(Array.Empty<object>());
-        // EF Core cannot translate a query composed from two DbContexts. Materialize
-        // payment-owned data first, then fetch operations and join in memory.
-        var obligations = await payments.MerchantOperationObligations.AsNoTracking()
-            .Where(value => value.AccountId == account.Id)
-            .Select(value => new { value.Id, value.OperationId, value.OriginalAmount })
-            .ToListAsync(ct);
-        var operationObligations = obligations.Where(value => value.OperationId.HasValue).ToList();
-        if (operationObligations.Count == 0) return Results.Ok(Array.Empty<object>());
-        var obligationIds = obligations.Select(value => value.Id).ToArray();
-        var operationIds = operationObligations.Select(value => value.OperationId!.Value).Distinct().ToArray();
-        var operationEntries = await payments.MerchantAccountEntries.AsNoTracking()
-            .Where(value => value.OperationId.HasValue && operationIds.Contains(value.OperationId.Value) && value.Status == "Posted")
-            .Select(value => new { value.OperationId, value.EntryType, value.DebitAmount, value.CreditAmount })
-            .ToListAsync(ct);
-        var allocations = await payments.EffectiveCreditAllocations().AsNoTracking()
-            .Where(value => obligationIds.Contains(value.ObligationId))
-            .GroupBy(value => value.ObligationId)
-            .Select(group => new { ObligationId = group.Key, Amount = group.Sum(value => value.Amount) })
-            .ToDictionaryAsync(value => value.ObligationId, value => value.Amount, ct);
-        var operationRows = await operations.OperationLogs.AsNoTracking()
-            .Where(value => operationIds.Contains(value.Id) && !value.IsDeleted && value.FinancialClosureStatus == "Open")
-            .Where(FinalizedSaleForPaymentsPredicate)
-            .Select(value => new { value.Id, value.OperationNumber, value.OperationType, value.Status, value.FinancialClosureStatus })
-            .ToListAsync(ct);
-        var rows = operationObligations.Join(operationRows, value => value.OperationId, value => (Guid?)value.Id, (obligation, operation) =>
-        {
-            var entries = operationEntries.Where(value => value.OperationId == operation.Id).ToList();
-            var saleTotal = entries.Where(value => value.EntryType == "SaleCharge").Sum(value => value.DebitAmount);
-            var credits = entries.Where(value => value.EntryType is "ReturnCredit" or "ExchangeCredit").Sum(value => value.CreditAmount);
-            var charges = entries.Where(value => value.EntryType is "ExchangeSurcharge" or "AdditionalCharge").Sum(value => value.DebitAmount);
-            var settlementAmount = Math.Max(saleTotal + charges - credits, 0m);
-            var allocated = allocations.GetValueOrDefault(obligation.Id);
-            return new { operation.Id, operation.OperationNumber, operation.OperationType, operation.Status, settlementAmount, allocatedAmount = allocated, remainingAmount = Math.Max(settlementAmount - allocated, 0m), operation.FinancialClosureStatus };
-        }).Where(value => value.remainingAmount <= 0.0001m).Take(500).ToList();
-        return Results.Ok(rows);
-    }
-
-    private static async Task<IResult> ListFinancialClosureProposalsAsync(PaymentsDbContext payments, CancellationToken ct) =>
-        Results.Ok((await payments.MerchantFinancialClosureProposals.AsNoTracking().Include(x => x.Items).OrderByDescending(x => x.SubmittedAt).Take(200).ToListAsync(ct)).Select(ToFinancialClosureProposalResponse));
-
-    private static async Task<IResult> ListMerchantFinancialClosureProposalsAsync(Guid merchantId, PaymentsDbContext payments, CancellationToken ct)
-    {
-        var account = await payments.MerchantReceivableAccounts.AsNoTracking().FirstOrDefaultAsync(x => x.MerchantId == merchantId, ct);
-        if (account is null) return Results.Ok(Array.Empty<object>());
-        var proposals = await payments.MerchantFinancialClosureProposals.AsNoTracking().Include(x => x.Items)
-            .Where(x => x.AccountId == account.Id).OrderByDescending(x => x.SubmittedAt).ToListAsync(ct);
-        return Results.Ok(proposals.Select(ToFinancialClosureProposalResponse));
-    }
-
-    private static async Task<IResult> CreateFinancialClosureProposalAsync(Guid merchantId, FinancialClosureProposalRequest request, PaymentsDbContext payments, OperationsDbContext operations, PaymentIdempotencyService idempotencyService, ICurrentUser currentUser, IClock clock, [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey, CancellationToken ct)
-    {
-        var ids = request.OperationIds?.Distinct().Order().ToArray() ?? [];
-        var normalizedNotes = request.Notes?.Trim();
-        await using var idempotency = await idempotencyService.StartAsync(
-            idempotencyKey,
-            $"POST /api/v1/payments/merchant-accounts/{merchantId}/financial-closure/proposals",
-            new { operationIds = ids, notes = normalizedNotes },
-            ct);
-        if (idempotency.Result is not null) return idempotency.Result;
-        if (ids.Length == 0)
-        {
-            return await PaymentIdempotencyService.AbortAsync(idempotency, Results.ValidationProblem(new Dictionary<string, string[]> { ["operationIds"] = ["Select at least one settled merchant sale."] }));
-        }
-        var account = await payments.MerchantReceivableAccounts.FirstOrDefaultAsync(x => x.MerchantId == merchantId, ct);
-        if (account is null) return await PaymentIdempotencyService.AbortAsync(idempotency, Results.NotFound(new { detail = "Merchant account was not found." }));
-        try
-        {
-            // Keep the independent Operations read in this Payments idempotency
-            // transaction. Lock selected source rows so a concurrent review cannot
-            // close an operation between eligibility validation and proposal save.
-            MerchantFinancialClosureProposal? proposal = null;
-            IResult? failure = null;
-            await SharedDbTransaction.ExecuteAsync(payments, async () =>
-            {
-                if (operations.Database.IsRelational())
-                {
-                    foreach (var operationId in ids)
-                        await operations.Database.ExecuteSqlInterpolatedAsync($"select 1 from operations.operation_logs where id = {operationId} for update", ct);
-                }
-
-                var operationRows = await operations.OperationLogs.AsNoTracking()
-                    .Where(value => ids.Contains(value.Id) && value.ClientId == merchantId && !value.IsDeleted &&
-                        value.FinancialClosureStatus == "Open")
-                    .Where(FinalizedSaleForPaymentsPredicate)
-                    .ToDictionaryAsync(value => value.Id, ct);
-                var obligationRows = await payments.MerchantOperationObligations.AsNoTracking()
-                    .Where(value => value.AccountId == account.Id && value.OperationId.HasValue && ids.Contains(value.OperationId.Value))
-                    .ToListAsync(ct);
-                if (operationRows.Count != ids.Length || ids.Any(operationId => obligationRows.Count(value => value.OperationId == operationId) != 1))
-                {
-                    failure = Results.Conflict(new ProblemDetails { Title = "Operation is not eligible", Detail = "Every selected sale must be completed, open, belong to this merchant, and have exactly one merchant obligation." });
-                    return;
-                }
-
-                var pendingOperationIds = await payments.MerchantFinancialClosureItems.AsNoTracking()
-                    .Where(value => ids.Contains(value.OperationId) && value.Decision == "Pending")
-                    .Select(value => value.OperationId)
-                    .Distinct()
-                    .ToListAsync(ct);
-                if (pendingOperationIds.Count > 0)
-                {
-                    failure = Results.Conflict(new { code = "financial-closure-already-pending", detail = "One or more selected sales already have a closure request waiting for review." });
-                    return;
-                }
-
-                var obligationIds = obligationRows.Select(value => value.Id).ToArray();
-                var allocatedByObligation = await payments.EffectiveCreditAllocations().AsNoTracking()
-                    .Where(value => obligationIds.Contains(value.ObligationId))
-                    .GroupBy(value => value.ObligationId)
-                    .Select(group => new { ObligationId = group.Key, Amount = group.Sum(value => value.Amount) })
-                    .ToDictionaryAsync(value => value.ObligationId, value => value.Amount, ct);
-                var postedEntries = await payments.MerchantAccountEntries.AsNoTracking()
-                    .Where(value => value.OperationId.HasValue && ids.Contains(value.OperationId.Value) && value.Status == "Posted")
-                    .Select(value => new { value.OperationId, value.EntryType, value.DebitAmount, value.CreditAmount })
-                    .ToListAsync(ct);
-                var settlementByOperation = ids.ToDictionary(operationId => operationId, operationId =>
-                {
-                    var entries = postedEntries.Where(value => value.OperationId == operationId).ToList();
-                    var saleTotal = entries.Where(value => value.EntryType == "SaleCharge").Sum(value => value.DebitAmount);
-                    var credits = entries.Where(value => value.EntryType is "ReturnCredit" or "ExchangeCredit").Sum(value => value.CreditAmount);
-                    var charges = entries.Where(value => value.EntryType is "ExchangeSurcharge" or "AdditionalCharge").Sum(value => value.DebitAmount);
-                    return Math.Max(saleTotal + charges - credits, 0m);
-                });
-                if (obligationRows.Any(value => settlementByOperation[value.OperationId!.Value] - allocatedByObligation.GetValueOrDefault(value.Id) > 0.0001m))
-                {
-                    failure = Results.Conflict(new ProblemDetails { Title = "Operation is not eligible", Detail = "Every selected sale must have no remaining balance after collections and approved adjustments." });
-                    return;
-                }
-
-                proposal = new MerchantFinancialClosureProposal { Id = Guid.NewGuid(), AccountId = account.Id, SubmittedBy = currentUser.UserId ?? Guid.Empty, SubmittedAt = clock.EgyptNow, Notes = normalizedNotes, IdempotencyKey = idempotency.Entry!.Key.ToString() };
-                foreach (var obligation in obligationRows)
-                {
-                    var operation = operationRows[obligation.OperationId!.Value];
-                    proposal.Items.Add(new MerchantFinancialClosureItem
-                    {
-                        Id = Guid.NewGuid(),
-                        OperationId = operation.Id,
-                        OperationNumber = operation.OperationNumber,
-                        SettlementAmount = settlementByOperation[operation.Id],
-                        RemainingAmount = Math.Max(settlementByOperation[operation.Id] - allocatedByObligation.GetValueOrDefault(obligation.Id), 0m)
-                    });
-                }
-                payments.MerchantFinancialClosureProposals.Add(proposal);
-                await PersistenceBoundary.CommitAsync(payments, ct);
-            }, ct, operations);
-
-            if (failure is not null) return await PaymentIdempotencyService.AbortAsync(idempotency, failure);
-            return await idempotencyService.CompleteAsync(idempotency, ToFinancialClosureProposalResponse(proposal!), StatusCodes.Status201Created, ct);
-        }
-        catch (DbUpdateException)
-        {
-            return await PaymentIdempotencyService.AbortAsync(idempotency, Results.Conflict(new { code = "financial-closure-conflict", detail = "One or more selected sales changed or already have a pending closure request. Refresh the merchant account and try again." }));
-        }
-    }
-
-    private static async Task<IResult> ReviewFinancialClosureProposalAsync(Guid id, FinancialClosureReviewRequest request, PaymentsDbContext payments, OperationsDbContext operations, ICurrentUser currentUser, IClock clock, CancellationToken ct)
-    {
-        await using var reviewTransaction = payments.Database.IsRelational()
-            ? await payments.Database.BeginTransactionAsync(ct)
-            : null;
-        if (reviewTransaction is not null)
-        {
-            await payments.Database.ExecuteSqlInterpolatedAsync($"select 1 from payments.merchant_financial_closure_proposals where id = {id} for update", ct);
-        }
-        var proposal = await payments.MerchantFinancialClosureProposals.Include(x => x.Items).SingleOrDefaultAsync(x => x.Id == id, ct);
-        if (proposal is null) return Results.NotFound();
-        if (proposal.Status != "PendingAdminReview") return Results.Conflict(new ProblemDetails { Title = "Proposal already reviewed", Detail = "This closure proposal has already received a decision." });
-        var approved = (request.ApprovedOperationIds ?? []).ToHashSet(); var selected = proposal.Items.Where(x => approved.Contains(x.OperationId)).ToList(); var rejected = proposal.Items.Where(x => !approved.Contains(x.OperationId)).ToList();
-        if (rejected.Count > 0 && string.IsNullOrWhiteSpace(request.RejectionReason))
-            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.RejectionReason)] = ["A rejection reason is required when one or more operations are rejected."] });
-        var operationIds = proposal.Items.Select(x => x.OperationId).Distinct().Order().ToArray();
-        await using var operationsTransactionLease = reviewTransaction is null
-            ? null
-            : new ExternalDbContextTransactionLease(operations);
-        if (reviewTransaction is not null)
-        {
-            await operations.Database.UseTransactionAsync(reviewTransaction.GetDbTransaction(), ct);
-            foreach (var operationId in operationIds)
-                await operations.Database.ExecuteSqlInterpolatedAsync($"select 1 from operations.operation_logs where id = {operationId} for update", ct);
-        }
-        var ops = await operations.OperationLogs.Where(x => operationIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, ct);
-        if (ops.Count != proposal.Items.Count || ops.Values.Any(x => !IsFinalizedSaleForPayments(x) || x.FinancialClosureStatus != "Open")) return Results.Conflict(new ProblemDetails { Title = "Settlement changed", Detail = "One or more operations are no longer eligible for closure." });
-        var accountId = proposal.AccountId;
-        var settlementObligations = await payments.MerchantOperationObligations.AsNoTracking()
-            .Where(x => x.AccountId == accountId && x.OperationId.HasValue && operationIds.Contains(x.OperationId.Value))
-            .Select(x => new { x.Id, x.OperationId })
-            .ToListAsync(ct);
-        var allocationTotals = await payments.EffectiveCreditAllocations().AsNoTracking()
-            .Where(x => settlementObligations.Select(obligation => obligation.Id).Contains(x.ObligationId))
-            .GroupBy(x => x.ObligationId)
-            .Select(group => new { ObligationId = group.Key, Amount = group.Sum(value => value.Amount) })
-            .ToDictionaryAsync(value => value.ObligationId, value => value.Amount, ct);
-        var operationEntries = await payments.MerchantAccountEntries.AsNoTracking()
-            .Where(x => x.OperationId.HasValue && operationIds.Contains(x.OperationId.Value) && x.Status == "Posted")
-            .Select(x => new { x.OperationId, x.EntryType, x.DebitAmount, x.CreditAmount })
-            .ToListAsync(ct);
-        var stillOwed = settlementObligations.Any(obligation =>
-        {
-            var entries = operationEntries.Where(entry => entry.OperationId == obligation.OperationId).ToList();
-            var saleTotal = entries.Where(entry => entry.EntryType == "SaleCharge").Sum(entry => entry.DebitAmount);
-            var credits = entries.Where(entry => entry.EntryType is "ReturnCredit" or "ExchangeCredit").Sum(entry => entry.CreditAmount);
-            var charges = entries.Where(entry => entry.EntryType is "ExchangeSurcharge" or "AdditionalCharge").Sum(entry => entry.DebitAmount);
-            var liability = Math.Max(saleTotal + charges - credits, 0m);
-            return liability - allocationTotals.GetValueOrDefault(obligation.Id) > 0.0001m;
-        });
-        if (settlementObligations.Count != proposal.Items.Count || stillOwed) return Results.Conflict(new ProblemDetails { Title = "Settlement changed", Detail = "One or more operations are no longer fully settled." });
-        foreach (var item in selected) { var op = ops[item.OperationId]; op.FinancialClosureStatus = "FinanciallyClosed"; op.FinancialClosureProposalId = proposal.Id; op.FinanciallyClosedBy = currentUser.UserId; op.FinanciallyClosedAt = clock.EgyptNow; item.Decision = "Approved"; item.DecidedBy = currentUser.UserId; item.DecidedAt = clock.EgyptNow; }
-        foreach (var item in rejected) { item.Decision = "Rejected"; item.RejectionReason = request.RejectionReason!.Trim(); item.DecidedBy = currentUser.UserId; item.DecidedAt = clock.EgyptNow; }
-        proposal.Status = selected.Count == 0 ? "Rejected" : rejected.Count == 0 ? "Approved" : "PartiallyApproved"; proposal.ReviewedBy = currentUser.UserId; proposal.ReviewedAt = clock.EgyptNow; proposal.ReviewReason = request.ReviewReason?.Trim();
-        await SharedDbTransaction.ExecuteAsync(payments, async () => { await PersistenceBoundary.CommitAsync(payments, ct); await PersistenceBoundary.CommitAsync(operations, ct); }, ct, operations);
-        if (reviewTransaction is not null) await reviewTransaction.CommitAsync(ct);
-        return Results.Ok(ToFinancialClosureProposalResponse(proposal));
-    }
-
-    private sealed class ExternalDbContextTransactionLease(DbContext context) : IAsyncDisposable
-    {
-        public async ValueTask DisposeAsync()
-        {
-            try
-            {
-                await context.Database.UseTransactionAsync((System.Data.Common.DbTransaction?)null, CancellationToken.None);
-            }
-            catch (InvalidOperationException)
-            {
-                // An aborted request can dispose the owning transaction first.
-            }
-        }
-    }
-
-    private static FinancialClosureProposalResponse ToFinancialClosureProposalResponse(MerchantFinancialClosureProposal proposal) =>
-        new(proposal.Id, proposal.AccountId, proposal.Status, proposal.SubmittedBy, proposal.SubmittedAt,
-            proposal.ReviewedBy, proposal.ReviewedAt, proposal.ReviewReason, proposal.Notes,
-            proposal.Items.Select(item => new FinancialClosureItemResponse(item.Id, item.OperationId, item.OperationNumber,
-                item.SettlementAmount, item.RemainingAmount, item.Decision, item.RejectionReason, item.DecidedBy, item.DecidedAt)).ToList());
 
     private static async Task<IResult> PreviewMerchantCollectionAsync(Guid merchantId, decimal amount, MerchantAccountService merchantAccountService, CancellationToken cancellationToken)
     {
@@ -874,14 +625,6 @@ public static class PaymentsEndpoints
                 return await PaymentIdempotencyService.AbortAsync(idempotency, Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.SourceOperationId)] = ["The source operation does not belong to the selected merchant."] }));
             if (!IsPaymentEligible(sourceOperation))
                 return await PaymentIdempotencyService.AbortAsync(idempotency, Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.SourceOperationId)] = ["The source operation is not a completed payable sale or confirmed payable change."] }));
-            if (request.Allocations is { Count: > 0 })
-                return await PaymentIdempotencyService.AbortAsync(idempotency, Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Allocations)] = ["Operation-scoped collections allocate only to the selected operation."] }));
-
-            var capacity = await merchantAccountService.GetOperationCollectionCapacityAsync(merchantId, sourceOperationId, cancellationToken);
-            if (capacity is null || capacity.RemainingAmount <= 0)
-                return await PaymentIdempotencyService.AbortAsync(idempotency, Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.SourceOperationId)] = ["The selected operation has no remaining merchant receivable amount."] }));
-            if (request.Amount > capacity.RemainingAmount)
-                return await PaymentIdempotencyService.AbortAsync(idempotency, Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Amount)] = ["Collection exceeds the selected operation's remaining receivable amount."] }));
         }
         if (request.Amount <= 0) return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Amount)] = ["Amount must be greater than zero."] });
         var method = NormalizeMovementMethod(request.PaymentMethod);
@@ -967,11 +710,16 @@ public static class PaymentsEndpoints
         string? status,
         Guid? merchantId,
         Guid? operationId,
+        string? search,
         PaymentsDbContext paymentsDbContext,
         IdentityDbContext identityDbContext,
         OperationsDbContext operationsDbContext,
         CancellationToken cancellationToken)
     {
+        var searchTerm = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        var resolvedSearch = searchTerm is null
+            ? null
+            : await PaymentReferenceService.ResolveRecordAsync(paymentsDbContext, searchTerm, cancellationToken);
         var drafts = paymentsDbContext.MerchantAccountCollectionDrafts.AsNoTracking().Include(value => value.Account).AsQueryable();
         if (!string.IsNullOrWhiteSpace(status)) drafts = drafts.Where(value => value.Status == status.Trim());
         if (merchantId.HasValue) drafts = drafts.Where(value => value.Account.MerchantId == merchantId.Value);
@@ -983,6 +731,8 @@ public static class PaymentsEndpoints
             : await paymentsDbContext.MerchantAccountEntries.AsNoTracking()
                 .Where(value => value.SourceType == "PaymentCollection" && value.EntryType == "Collection" && draftIds.Contains(value.SourceId))
                 .ToDictionaryAsync(value => value.SourceId, value => value.Id, cancellationToken);
+        var approvalEffects = draftRows.Where(value => !string.IsNullOrWhiteSpace(value.ApprovalFifoEffectJson))
+            .ToDictionary(value => value.Id, value => JsonSerializer.Deserialize<List<MerchantAllocationPreview>>(value.ApprovalFifoEffectJson!) ?? []);
         var collectionLedgerEntryIds = collectionEntryIds.Values.ToArray();
         var collectionAllocations = await paymentsDbContext.EffectiveCreditAllocations().AsNoTracking()
             .Where(value => collectionLedgerEntryIds.Contains(value.EntryId))
@@ -997,7 +747,8 @@ public static class PaymentsEndpoints
             operationsDbContext,
             allLogs.Select(value => value.OperationId)
                 .Concat(draftRows.Where(value => value.SourceOperationId.HasValue).Select(value => value.SourceOperationId!.Value))
-                .Concat(collectionAllocations.Where(value => value.OperationId.HasValue).Select(value => value.OperationId!.Value)),
+                .Concat(collectionAllocations.Where(value => value.OperationId.HasValue).Select(value => value.OperationId!.Value))
+                .Concat(approvalEffects.Values.SelectMany(value => value).Where(value => value.OperationId.HasValue).Select(value => value.OperationId!.Value)),
             cancellationToken);
         var allocationsByEntry = collectionAllocations
             .GroupBy(value => value.EntryId)
@@ -1029,7 +780,7 @@ public static class PaymentsEndpoints
             {
                 id = value.Id,
                 scope = "MerchantAccount",
-                reference = $"COL-{value.Id:N}"[..12].ToUpperInvariant(),
+                reference = value.Reference,
                 merchantId = value.Account.MerchantId,
                 operationId = value.SourceOperationId,
                 operationNumber = value.SourceOperationId is { } sourceId
@@ -1038,15 +789,21 @@ public static class PaymentsEndpoints
                 amount = value.Amount,
                 movementMethod = value.PaymentMethod,
                 status = value.Status,
-                transactionReference = value.TransactionReference,
+                transactionReference = PaymentReferenceService.FormatExternalTransactionReference(value.PaymentMethod, value.TransactionReference),
                 confirmedBy = value.ConfirmedBy,
                 confirmedAt = value.ConfirmedAt,
                 rejectionReason = value.RejectionReason,
                 notes = value.Notes,
                 allocations = value.AllocationsJson,
-                allocationDetails = collectionEntryIds.TryGetValue(value.Id, out var ledgerEntryId)
-                    ? allocationsByEntry.GetValueOrDefault(ledgerEntryId) ?? []
-                    : [],
+                allocationDetails = approvalEffects.TryGetValue(value.Id, out var effect)
+                    ? effect.Select(allocation => new
+                    {
+                        operationId = allocation.OperationId,
+                        kind = allocation.Kind,
+                        operationNumber = allocation.OperationId is { } targetId ? operationRefs.GetValueOrDefault(targetId)?.OperationNumber : null,
+                        amount = allocation.Amount
+                    }).ToArray()
+                    : null,
                 permittedActions = CollectionPermittedActions(value.Status),
                 assignedTo = value.AssignedTo,
                 assignedToName = GetUserDisplayName(value.AssignedTo, users),
@@ -1061,7 +818,7 @@ public static class PaymentsEndpoints
                     {
                         id = sub.Id,
                         scope = "MerchantAccount",
-                        reference = $"SUB-{sub.Id:N}"[..12].ToUpperInvariant(),
+                        reference = sub.Reference,
                         merchantId = log.MerchantId ?? operationRefs.GetValueOrDefault(log.OperationId)?.MerchantId,
                         operationId = log.OperationId,
                         operationNumber = operationRefs.GetValueOrDefault(log.OperationId)?.OperationNumber,
@@ -1071,7 +828,7 @@ public static class PaymentsEndpoints
                         assignedTo = log.AssignedTo,
                         assignedToName = GetUserDisplayName(log.AssignedTo, users),
                         draftedAt = sub.DraftedAt,
-                        transactionReference = sub.TransactionReference,
+                        transactionReference = PaymentReferenceService.FormatExternalTransactionReference(sub.PaymentMethod, sub.TransactionReference),
                         confirmedBy = sub.ConfirmedBy,
                         confirmedAt = sub.ConfirmedAt,
                         rejectionReason = sub.RejectionReason,
@@ -1088,7 +845,7 @@ public static class PaymentsEndpoints
             {
                 id = sub.Id,
                 scope = "OtherPayments",
-                reference = $"SUB-{sub.Id:N}"[..12].ToUpperInvariant(),
+                reference = sub.Reference,
                 merchantId = (Guid?)null,
                 operationId = log.OperationId,
                 operationNumber = operationRefs.GetValueOrDefault(log.OperationId)?.OperationNumber,
@@ -1098,7 +855,7 @@ public static class PaymentsEndpoints
                 assignedTo = log.AssignedTo,
                 assignedToName = GetUserDisplayName(log.AssignedTo, users),
                 draftedAt = sub.DraftedAt,
-                transactionReference = sub.TransactionReference,
+                transactionReference = PaymentReferenceService.FormatExternalTransactionReference(sub.PaymentMethod, sub.TransactionReference),
                 confirmedBy = sub.ConfirmedBy,
                 confirmedAt = sub.ConfirmedAt,
                 rejectionReason = sub.RejectionReason,
@@ -1137,13 +894,13 @@ public static class PaymentsEndpoints
                     id = record.Id,
                     paymentLogId = log?.Id,
                     scope = "OtherPayments",
-                    reference = $"CASH-{record.Id:N}"[..13].ToUpperInvariant(),
+                    reference = record.Reference,
                     merchantId = log?.MerchantId,
                     operationId = record.OperationId,
                     operationNumber = record.OperationId.HasValue ? operationRefs.GetValueOrDefault(record.OperationId.Value)?.OperationNumber : null,
                     amount = record.Amount,
                     movementMethod = record.SubType,
-                    transactionReference = record.TransactionReference,
+                    transactionReference = PaymentReferenceService.FormatExternalTransactionReference(record.SubType, record.TransactionReference),
                     status = workflowStatus,
                     assignedTo = log?.AssignedTo,
                     assignedToName = GetUserDisplayName(log?.AssignedTo, users),
@@ -1158,7 +915,24 @@ public static class PaymentsEndpoints
                 };
             }));
         }
-        return Results.Ok(result.OrderByDescending(value => value.GetType().GetProperty("draftedAt")?.GetValue(value)));
+        IEnumerable<object> filteredResult = result;
+        if (searchTerm is not null)
+        {
+            var normalized = searchTerm;
+            filteredResult = result.Where(item =>
+            {
+                var type = item.GetType();
+                var itemId = type.GetProperty("id")?.GetValue(item) as Guid?;
+                var itemRef = type.GetProperty("reference")?.GetValue(item) as string;
+                var itemOp = type.GetProperty("operationNumber")?.GetValue(item) as string;
+                var itemExtRef = type.GetProperty("transactionReference")?.GetValue(item) as string;
+                return (resolvedSearch is not null && itemId == resolvedSearch.Id)
+                    || (!string.IsNullOrWhiteSpace(itemRef) && itemRef.Contains(normalized, StringComparison.OrdinalIgnoreCase))
+                    || (!string.IsNullOrWhiteSpace(itemOp) && itemOp.Contains(normalized, StringComparison.OrdinalIgnoreCase))
+                    || (!string.IsNullOrWhiteSpace(itemExtRef) && itemExtRef.Contains(normalized, StringComparison.OrdinalIgnoreCase));
+            });
+        }
+        return Results.Ok(filteredResult.OrderByDescending(value => value.GetType().GetProperty("draftedAt")?.GetValue(value)));
     }
 
     private static async Task<IResult> RecordCollectionAsync(
@@ -1392,6 +1166,14 @@ public static class PaymentsEndpoints
                     : JsonSerializer.Deserialize<List<MerchantAllocationInput>>(draft.AllocationsJson);
                 if (draft.FinanceAccountId is null)
                     throw new InvalidOperationException("A FinanceAccountId is required before approving a merchant collection.");
+                if (paymentsDbContext.Database.IsRelational())
+                {
+                    await paymentsDbContext.Database.ExecuteSqlInterpolatedAsync($"select 1 from payments.merchant_receivable_accounts where \"Id\" = {draft.AccountId} for update", cancellationToken);
+                    await paymentsDbContext.Entry(draft.Account).ReloadAsync(cancellationToken);
+                }
+                await merchantAccountService.GetOrCreateForUpdateAsync(draft.Account.MerchantId, actorId, now, cancellationToken);
+                var approvalEffect = await merchantAccountService.PreviewAllocationsAsync(draft.Account.MerchantId, draft.Amount, cancellationToken);
+                draft.ApprovalFifoEffectJson = JsonSerializer.Serialize(approvalEffect);
                 await merchantAccountService.PostCollectionAsync(draft.Account.MerchantId, draft.Id, draft.Amount, draft.PaymentMethod, draft.TransactionReference, actorId, now, allocations, draft.Notes, cancellationToken, draft.SourceOperationId);
                 await financeLedgerService.PostMovementAsync("MerchantCollection", draft.Id, "MerchantAccount", draft.PaymentMethod, draft.Amount, draft.FinanceAccountId, draft.TransactionReference, "MerchantCollection", FinanceLedgerService.Credit, actorId, DateOnly.FromDateTime(now), idempotencyKey, cancellationToken);
                 // A merchant-account collection settles the merchant receivable ledger.
@@ -1403,7 +1185,7 @@ public static class PaymentsEndpoints
                 draft.Status = ConfirmedPayment;
                 draft.ConfirmedBy = actorId;
                 draft.ConfirmedAt = now;
-                AddPaymentWorkflowAudit(paymentsDbContext, "MerchantAccountCollectionApproved", previous, draft.Status, draft.Account.MerchantId, null, null, draft.Id, actorId, now, draft.Amount, draft.PaymentMethod, null, httpContext: null, idempotencyKey, null);
+                AddPaymentWorkflowAudit(paymentsDbContext, "MerchantAccountCollectionApproved", previous, draft.Status, draft.Account.MerchantId, draft.SourceOperationId, null, draft.Id, actorId, now, draft.Amount, draft.PaymentMethod, null, httpContext: null, idempotencyKey, new { draft.SourceOperationId });
                 await MerchantCollectionWorkspacePersistence.SaveAsync(paymentsDbContext, cancellationToken);
             }, cancellationToken, financeDbContext);
             if (draft is null) return await PaymentIdempotencyService.AbortAsync(idempotency, Results.NotFound());
@@ -1499,22 +1281,215 @@ public static class PaymentsEndpoints
         var operationIds = events.Where(value => value.OperationId.HasValue).Select(value => value.OperationId!.Value).Distinct().ToArray();
         var actorIds = events.Where(value => value.ActorId != Guid.Empty).Select(value => value.ActorId).Distinct().ToArray();
         var draftIds = events.Where(value => value.CollectionDraftId.HasValue).Select(value => value.CollectionDraftId!.Value).Distinct().ToArray();
+        var paymentLogIds = events.Where(value => value.PaymentLogId.HasValue).Select(value => value.PaymentLogId!.Value).Distinct().ToArray();
         var merchantNames = merchantIds.Length == 0 ? new Dictionary<Guid, string>() : await crmDbContext.Merchants.AsNoTracking()
             .Where(value => merchantIds.Contains(value.Id)).ToDictionaryAsync(value => value.Id, value => value.BusinessName, cancellationToken);
         var operations = operationIds.Length == 0 ? new Dictionary<Guid, PaymentAuditOperationContext>() : await operationsDbContext.OperationLogs.AsNoTracking()
             .Where(value => operationIds.Contains(value.Id)).Select(value => new PaymentAuditOperationContext(value.Id, value.OperationNumber, value.ClientName)).ToDictionaryAsync(value => value.Id, cancellationToken);
         var actors = actorIds.Length == 0 ? new Dictionary<Guid, PaymentAuditActorContext>() : await identityDbContext.Users.AsNoTracking()
             .Where(value => actorIds.Contains(value.Id)).Select(value => new PaymentAuditActorContext(value.Id, string.IsNullOrWhiteSpace(value.FullName) ? value.Username : value.FullName, value.Role)).ToDictionaryAsync(value => value.Id, cancellationToken);
-        var drafts = draftIds.Length == 0 ? new Dictionary<Guid, string?>() : await paymentsDbContext.MerchantAccountCollectionDrafts.AsNoTracking()
-            .Where(value => draftIds.Contains(value.Id)).ToDictionaryAsync(value => value.Id, value => value.TransactionReference, cancellationToken);
-        var items = events.Select(value => new PaymentAuditEventResponse(
-            value.Id, value.Action, value.PreviousStatus, value.NewStatus, value.MerchantId, value.OperationId, value.PaymentLogId, value.CollectionDraftId,
-            value.ActorId, value.OccurredAt, value.Amount, value.PaymentMethod, value.Reason, value.CorrelationId, value.IdempotencyKey, value.DataJson,
-            merchantNames.GetValueOrDefault(value.MerchantId ?? Guid.Empty), operations.GetValueOrDefault(value.OperationId ?? Guid.Empty)?.OperationNumber,
-            operations.GetValueOrDefault(value.OperationId ?? Guid.Empty)?.BuyerName, actors.GetValueOrDefault(value.ActorId)?.Name,
-            actors.GetValueOrDefault(value.ActorId)?.Role, drafts.GetValueOrDefault(value.CollectionDraftId ?? Guid.Empty),
-            value.MerchantId.HasValue ? "MerchantAccount" : "OtherPayments")).ToList();
+        var drafts = draftIds.Length == 0 ? new Dictionary<Guid, (string Reference, string? ExternalReference)>() : await paymentsDbContext.MerchantAccountCollectionDrafts.AsNoTracking()
+            .Where(value => draftIds.Contains(value.Id))
+            .ToDictionaryAsync(value => value.Id, value => (value.Reference, PaymentReferenceService.FormatExternalTransactionReference(value.PaymentMethod, value.TransactionReference)), cancellationToken);
+        var paymentLogRefs = paymentLogIds.Length == 0 ? new Dictionary<Guid, string>() : await paymentsDbContext.MainPaymentLogs.AsNoTracking()
+            .Where(value => paymentLogIds.Contains(value.Id))
+            .ToDictionaryAsync(value => value.Id, value => value.Reference, cancellationToken);
+        var items = events.Select(value =>
+        {
+            var draftInfo = value.CollectionDraftId.HasValue && drafts.TryGetValue(value.CollectionDraftId.Value, out var d) ? d : ((string Reference, string? ExternalReference)?)null;
+            return new PaymentAuditEventResponse(
+                value.Id, value.Action, value.PreviousStatus, value.NewStatus, value.MerchantId, value.OperationId, value.PaymentLogId, value.CollectionDraftId,
+                value.ActorId, value.OccurredAt, value.Amount, value.PaymentMethod, value.Reason, value.CorrelationId, value.IdempotencyKey, value.DataJson,
+                merchantNames.GetValueOrDefault(value.MerchantId ?? Guid.Empty), operations.GetValueOrDefault(value.OperationId ?? Guid.Empty)?.OperationNumber,
+                operations.GetValueOrDefault(value.OperationId ?? Guid.Empty)?.BuyerName, actors.GetValueOrDefault(value.ActorId)?.Name,
+                actors.GetValueOrDefault(value.ActorId)?.Role, draftInfo?.ExternalReference,
+                value.MerchantId.HasValue ? "MerchantAccount" : "OtherPayments",
+                value.PaymentLogId.HasValue ? paymentLogRefs.GetValueOrDefault(value.PaymentLogId.Value) : null,
+                draftInfo?.Reference);
+        }).ToList();
         return Results.Ok(new PagedResult<PaymentAuditEventResponse>(items, safePage, safePageSize, total));
+    }
+
+    private static async Task<IResult> ListPaymentHistoryRecordsAsync(
+        int? page,
+        int? pageSize,
+        PaymentsDbContext paymentsDbContext,
+        CrmDbContext crmDbContext,
+        OperationsDbContext operationsDbContext,
+        IdentityDbContext identityDbContext,
+        MerchantAccountService merchantAccountService,
+        CancellationToken cancellationToken)
+    {
+        var events = await paymentsDbContext.PaymentAuditEvents.AsNoTracking()
+            .OrderByDescending(value => value.OccurredAt).ThenByDescending(value => value.Id)
+            .ToListAsync(cancellationToken);
+        var keyedEvents = events.Select(value => (Event: value, Key: PaymentHistoryRecordKey.Resolve(value))).ToList();
+        var keys = keyedEvents.Select(value => value.Key).Distinct().ToArray();
+
+        var mainRecords = await paymentsDbContext.MainPaymentLogs.AsNoTracking().Where(value => !value.IsDeleted)
+            .Select(value => new { value.Id, value.OperationId, value.MerchantId, value.Reference, value.Status, value.TotalAmount, value.PaymentMethod, value.LastModifiedAt })
+            .ToListAsync(cancellationToken);
+        var mainOperationIds = mainRecords.Select(value => value.OperationId).Distinct().ToArray();
+        var mainOperations = await operationsDbContext.OperationLogs.AsNoTracking()
+            .Where(value => !value.IsDeleted && mainOperationIds.Contains(value.Id))
+            .ToDictionaryAsync(value => value.Id, value => new { value.Status, value.ClientId }, cancellationToken);
+        var entitlements = await PaymentReadState.LoadEntitlementsAsync(paymentsDbContext, mainOperationIds, cancellationToken);
+        var resolvedStatuses = mainRecords.ToDictionary(value => value.Id, value => PaymentReadState.Resolve(
+            value.Status, mainOperations.GetValueOrDefault(value.OperationId)?.Status, entitlements.GetValueOrDefault(value.OperationId)));
+        var paymentLogIds = keys.Where(value => value.Type == "PaymentLog").Select(value => value.Id).ToArray();
+        var subLogIds = keys.Where(value => value.Type == "Installment").Select(value => value.Id).ToArray();
+        var cashRecordIds = keys.Where(value => value.Type == "CashRecord").Select(value => value.Id).ToArray();
+        var adjustmentIds = keys.Where(value => value.Type == "Adjustment").Select(value => value.Id).ToArray();
+        var collectionIds = keys.Where(value => value.Type == "Collection").Select(value => value.Id).ToArray();
+        var referenceByKey = new Dictionary<PaymentHistoryRecordKey, string>();
+        if (paymentLogIds.Length > 0)
+            foreach (var item in await paymentsDbContext.MainPaymentLogs.AsNoTracking().Where(value => paymentLogIds.Contains(value.Id))
+                         .Select(value => new { value.Id, value.Reference }).ToListAsync(cancellationToken))
+                referenceByKey[new PaymentHistoryRecordKey("PaymentLog", item.Id)] = item.Reference;
+        if (subLogIds.Length > 0)
+            foreach (var item in await paymentsDbContext.InstallmentSubLogs.AsNoTracking().Where(value => subLogIds.Contains(value.Id))
+                         .Select(value => new { value.Id, value.Reference }).ToListAsync(cancellationToken))
+                referenceByKey[new PaymentHistoryRecordKey("Installment", item.Id)] = item.Reference;
+        if (cashRecordIds.Length > 0)
+            foreach (var item in await paymentsDbContext.CashRecords.AsNoTracking().Where(value => cashRecordIds.Contains(value.Id))
+                         .Select(value => new { value.Id, value.Reference }).ToListAsync(cancellationToken))
+                referenceByKey[new PaymentHistoryRecordKey("CashRecord", item.Id)] = item.Reference;
+        if (adjustmentIds.Length > 0)
+            foreach (var item in await paymentsDbContext.FinancialAdjustments.AsNoTracking().Where(value => adjustmentIds.Contains(value.Id))
+                         .Select(value => new { value.Id, value.Reference }).ToListAsync(cancellationToken))
+                referenceByKey[new PaymentHistoryRecordKey("Adjustment", item.Id)] = item.Reference;
+        if (collectionIds.Length > 0)
+            foreach (var item in await paymentsDbContext.MerchantAccountCollectionDrafts.AsNoTracking().Where(value => collectionIds.Contains(value.Id))
+                         .Select(value => new { value.Id, value.Reference }).ToListAsync(cancellationToken))
+                referenceByKey[new PaymentHistoryRecordKey("Collection", item.Id)] = item.Reference;
+
+        var merchantIds = events.Where(value => value.MerchantId.HasValue).Select(value => value.MerchantId!.Value).Distinct().ToArray();
+        var operationIds = events.Where(value => value.OperationId.HasValue).Select(value => value.OperationId!.Value).Distinct().ToArray();
+        var actorIds = events.Where(value => value.ActorId != Guid.Empty).Select(value => value.ActorId).Distinct().ToArray();
+        var merchantNames = merchantIds.Length == 0 ? new Dictionary<Guid, string>() : await crmDbContext.Merchants.AsNoTracking()
+            .Where(value => merchantIds.Contains(value.Id)).ToDictionaryAsync(value => value.Id, value => value.BusinessName, cancellationToken);
+        var operations = operationIds.Length == 0 ? new Dictionary<Guid, PaymentAuditOperationContext>() : await operationsDbContext.OperationLogs.AsNoTracking()
+            .Where(value => operationIds.Contains(value.Id)).Select(value => new PaymentAuditOperationContext(value.Id, value.OperationNumber, value.ClientName)).ToDictionaryAsync(value => value.Id, cancellationToken);
+        var actors = actorIds.Length == 0 ? new Dictionary<Guid, PaymentAuditActorContext>() : await identityDbContext.Users.AsNoTracking()
+            .Where(value => actorIds.Contains(value.Id)).Select(value => new PaymentAuditActorContext(value.Id, string.IsNullOrWhiteSpace(value.FullName) ? value.Username : value.FullName, value.Role)).ToDictionaryAsync(value => value.Id, cancellationToken);
+
+        var records = keyedEvents.GroupBy(value => value.Key).Select(group =>
+        {
+            var ordered = group.OrderByDescending(value => value.Event.OccurredAt).ThenByDescending(value => value.Event.Id).ToArray();
+            var latest = ordered[0].Event;
+            var context = operations.GetValueOrDefault(latest.OperationId ?? Guid.Empty);
+            var recordType = group.Key.Type switch
+            {
+                "PaymentLog" => "paymentLog",
+                "Installment" => "installment",
+                "CashRecord" when ordered.Any(value => value.Event.Action.StartsWith("ReturnEntitlementSettlement", StringComparison.Ordinal)) => "returnSettlement",
+                "CashRecord" when ordered.Any(value => value.Event.Action.StartsWith("CashRefund", StringComparison.Ordinal)) => "cashRefund",
+                "CashRecord" when ordered.Any(value => value.Event.Action.StartsWith("CashReceipt", StringComparison.Ordinal)) => "cashReceipt",
+                "CashRecord" => "cashRecord",
+                "Adjustment" when ordered.Any(value => value.Event.Action.StartsWith("ReturnEntitlementSettlement", StringComparison.Ordinal)) => "returnSettlement",
+                "Adjustment" => "adjustment",
+                "Collection" => "collection",
+                "ReturnWaiver" => "returnWaiver",
+                _ => "paymentActivity"
+            };
+            var eventRows = ordered.Select(value =>
+            {
+                var item = value.Event;
+                var operation = operations.GetValueOrDefault(item.OperationId ?? Guid.Empty);
+                var actor = actors.GetValueOrDefault(item.ActorId);
+                return new PaymentHistoryEventResponse(
+                    item.Action, item.PreviousStatus, item.NewStatus, item.OccurredAt, item.Amount, item.PaymentMethod, item.Reason,
+                    actor?.Name, actor?.Role, merchantNames.GetValueOrDefault(item.MerchantId ?? Guid.Empty), operation?.OperationNumber,
+                    operation?.BuyerName, item.MerchantId.HasValue ? "MerchantAccount" : "OtherPayments", item.DataJson);
+            }).ToList();
+            return new PaymentHistoryRecordResponse(
+                recordType,
+                referenceByKey.GetValueOrDefault(group.Key) ?? context?.OperationNumber,
+                (group.Key.Type == "PaymentLog" ? resolvedStatuses.GetValueOrDefault(group.Key.Id) : null)
+                    ?? latest.NewStatus ?? latest.PreviousStatus,
+                latest.Amount,
+                latest.PaymentMethod,
+                latest.OccurredAt,
+                merchantNames.GetValueOrDefault(latest.MerchantId ?? Guid.Empty),
+                context?.OperationNumber,
+                context?.BuyerName,
+                eventRows);
+        }).OrderByDescending(value => value.LastActivityAt).ThenBy(value => value.RecordReference).ToList();
+
+        // Older and manually migrated payment records may predate the append-only
+        // event stream. Keep their current state visible without fabricating audit
+        // entries; expanded rows will clearly show that no event trail was stored.
+        var includedKeys = keyedEvents.Select(value => value.Key).ToHashSet();
+        foreach (var item in mainRecords)
+            AddPaymentHistorySnapshot(records, includedKeys, new PaymentHistoryRecordKey("PaymentLog", item.Id), "paymentLog", item.Reference, resolvedStatuses[item.Id] ?? item.Status, item.TotalAmount, item.PaymentMethod, item.LastModifiedAt);
+
+        var installmentRecords = await paymentsDbContext.InstallmentSubLogs.AsNoTracking()
+            .Select(value => new { value.Id, value.Reference, value.SubLogStatus, value.Amount, value.PaymentMethod, value.DraftedAt, value.ConfirmedAt })
+            .ToListAsync(cancellationToken);
+        foreach (var item in installmentRecords)
+            AddPaymentHistorySnapshot(records, includedKeys, new PaymentHistoryRecordKey("Installment", item.Id), "installment", item.Reference, item.SubLogStatus, item.Amount, item.PaymentMethod, item.ConfirmedAt ?? item.DraftedAt);
+
+        var cashRecords = await paymentsDbContext.CashRecords.AsNoTracking()
+            .Select(value => new { value.Id, value.Reference, value.Status, value.Amount, PaymentMethod = value.SubType, value.PaymentDate, value.ConfirmedAt, value.PaymentType, value.ReturnEntitlementId })
+            .ToListAsync(cancellationToken);
+        foreach (var item in cashRecords)
+            AddPaymentHistorySnapshot(records, includedKeys, new PaymentHistoryRecordKey("CashRecord", item.Id),
+                item.ReturnEntitlementId.HasValue ? "returnSettlement" : item.PaymentType == CashRefund ? "cashRefund" : "cashReceipt",
+                item.Reference, item.Status, item.Amount, item.PaymentMethod, item.ConfirmedAt ?? item.PaymentDate);
+
+        var adjustmentRecords = await paymentsDbContext.FinancialAdjustments.AsNoTracking()
+            .Select(value => new { value.Id, value.Reference, value.Status, value.Amount, value.AdjustmentType, value.CreatedAt, value.ReviewedAt, value.ReturnEntitlementId })
+            .ToListAsync(cancellationToken);
+        foreach (var item in adjustmentRecords)
+            AddPaymentHistorySnapshot(records, includedKeys, new PaymentHistoryRecordKey("Adjustment", item.Id),
+                item.ReturnEntitlementId.HasValue ? "returnSettlement" : "adjustment", item.Reference, item.Status, item.Amount, item.AdjustmentType, item.ReviewedAt ?? item.CreatedAt);
+
+        var collectionRecords = await paymentsDbContext.MerchantAccountCollectionDrafts.AsNoTracking()
+            .Select(value => new { value.Id, value.Reference, value.Status, value.Amount, value.PaymentMethod, value.DraftedAt, value.AssignedAt, value.ConfirmedAt })
+            .ToListAsync(cancellationToken);
+        foreach (var item in collectionRecords)
+            AddPaymentHistorySnapshot(records, includedKeys, new PaymentHistoryRecordKey("Collection", item.Id), "collection", item.Reference, item.Status, item.Amount, item.PaymentMethod, item.ConfirmedAt ?? item.AssignedAt ?? item.DraftedAt);
+
+        records = records.OrderByDescending(value => value.LastActivityAt).ThenBy(value => value.RecordReference).ToList();
+
+        var safePage = Math.Max(page ?? 1, 1);
+        var safePageSize = Math.Clamp(pageSize ?? 50, 1, 200);
+        var items = records.Skip((safePage - 1) * safePageSize).Take(safePageSize).ToList();
+        var pageReferences = items.Where(value => value.RecordType == "paymentLog").Select(value => value.RecordReference).ToHashSet();
+        var merchantLogs = mainRecords.Where(value => !string.IsNullOrWhiteSpace(value.Reference) &&
+                pageReferences.Contains(value.Reference) && resolvedStatuses[value.Id] is null)
+            .Select(value => new { value.Reference, value.OperationId, value.Status, MerchantId = value.MerchantId ?? mainOperations.GetValueOrDefault(value.OperationId)?.ClientId })
+            .Where(value => value.MerchantId.HasValue).ToDictionary(value => value.Reference);
+        var merchantProjections = await merchantAccountService.GetSettlementProjectionsAsync(
+            merchantLogs.Values.Select(value => value.MerchantId!.Value).Distinct().ToArray(), cancellationToken);
+        items = items.Select(value =>
+        {
+            if (value.RecordType == "paymentLog" && value.RecordReference is { } reference &&
+                merchantLogs.TryGetValue(reference, out var log) &&
+                merchantProjections.TryGetValue(log.MerchantId!.Value, out var projection) &&
+                projection.SettlementLiabilityByOperation.ContainsKey(log.OperationId) &&
+                projection.RemainingByOperation.TryGetValue(log.OperationId, out var remaining))
+            {
+                return value with { MerchantFifoRemaining = remaining, RecordedWorkflowStatus = log.Status };
+            }
+            return value;
+        }).ToList();
+        return Results.Ok(new PagedResult<PaymentHistoryRecordResponse>(items, safePage, safePageSize, records.Count));
+    }
+
+    private static void AddPaymentHistorySnapshot(
+        ICollection<PaymentHistoryRecordResponse> records,
+        ISet<PaymentHistoryRecordKey> includedKeys,
+        PaymentHistoryRecordKey key,
+        string recordType,
+        string reference,
+        string? status,
+        decimal? amount,
+        string? paymentMethod,
+        DateTime lastActivityAt)
+    {
+        if (!includedKeys.Add(key)) return;
+        records.Add(new PaymentHistoryRecordResponse(recordType, reference, status, amount, paymentMethod, lastActivityAt, null, null, null, []));
     }
 
     private static async Task<IResult> RequestMerchantRefundAsync(
@@ -1652,121 +1627,200 @@ public static class PaymentsEndpoints
         bool? openOnly,
         int? page,
         int? pageSize,
+        string? search,
         PaymentsDbContext paymentsDbContext,
         OperationsDbContext operationsDbContext,
+        CrmDbContext crmDbContext,
         IdentityDbContext identityDbContext,
+        MerchantAccountService merchantAccountService,
         CancellationToken cancellationToken)
     {
         scope ??= httpContext.Request.Path.Value?.Contains("/other-payments", StringComparison.OrdinalIgnoreCase) == true
             ? "OtherPayments"
-            : httpContext.Request.Path.Value?.Contains("/merchant-account-payments", StringComparison.OrdinalIgnoreCase) == true
-                ? "MerchantAccount"
-                : null;
+            : null;
+        var isOtherPaymentsOnly = string.Equals(scope, "OtherPayments", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(scope, "DirectOperation", StringComparison.OrdinalIgnoreCase);
+        var includeMerchantCollections = !isOtherPaymentsOnly;
         var request = new PageRequest(page ?? 1, pageSize ?? 25);
-        var query = paymentsDbContext.MainPaymentLogs
-            .Include(log => log.InstallmentSubLogs)
-            .Where(log => !log.IsDeleted)
-            .AsQueryable();
-
-        if (!string.IsNullOrWhiteSpace(status))
+        var term = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        var lower = term?.ToLowerInvariant();
+        var resolved = term is null ? null : await PaymentReferenceService.ResolveRecordAsync(paymentsDbContext, term, cancellationToken);
+        Guid[] matchedOpIdsForSearch = [];
+        if (lower is not null)
         {
-            query = query.Where(log => log.Status == status.Trim());
-        }
-        if (openOnly == true)
-        {
-            query = query.Where(log => log.Status != PaymentCompleted && log.Status != Rejected);
-        }
-        if (merchantId.HasValue)
-        {
-            query = query.Where(log => log.MerchantId == merchantId.Value);
-        }
-        if (operationId.HasValue)
-        {
-            query = query.Where(log => log.OperationId == operationId.Value);
-        }
-        // Scope is derived from the source operation as a fallback for legacy
-        // payment rows whose denormalized MerchantId was never populated.
-        if (string.Equals(scope, "MerchantAccount", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(scope, "OtherPayments", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(scope, "DirectOperation", StringComparison.OrdinalIgnoreCase) ||
-            merchantId.HasValue)
-        {
-            // Payment queues must not surface draft payment logs from cancelled,
-            // failed-delivery, or otherwise unfinished sales as collectible work.
-            // Scope determines ownership; the operation workflow determines whether
-            // it has reached the financial final state.
-            // Rows written before MerchantId was denormalized need their source
-            // operation to establish scope. Do not scan every finalized sale on
-            // every queue refresh: only legacy payment rows need that lookup.
-            var legacyOperationIds = await query
-                .Where(log => !log.MerchantId.HasValue)
-                .Select(log => log.OperationId)
-                .Distinct()
-                .ToArrayAsync(cancellationToken);
-            var merchantOperationIds = Array.Empty<Guid>();
-            var directOperationIds = Array.Empty<Guid>();
-            if (legacyOperationIds.Length > 0)
+            var matchedOpIds = await operationsDbContext.OperationLogs.AsNoTracking()
+                .Where(op => !op.IsDeleted && op.OperationNumber.ToLower().Contains(lower))
+                .Select(op => op.Id)
+                .ToListAsync(cancellationToken);
+            var cashOpIds = await paymentsDbContext.CashRecords.AsNoTracking()
+                .Where(c => c.OperationId.HasValue && (c.Reference.ToLower().Contains(lower) || (c.TransactionReference != null && c.TransactionReference.ToLower().Contains(lower))))
+                .Select(c => c.OperationId!.Value)
+                .ToListAsync(cancellationToken);
+            matchedOpIds.AddRange(cashOpIds);
+            if (resolved is not null)
             {
-                var legacySourceOperations = await operationsDbContext.OperationLogs.AsNoTracking()
-                    .Where(operation => !operation.IsDeleted &&
-                        (!merchantId.HasValue || operation.ClientId == merchantId.Value) &&
-                        legacyOperationIds.Contains(operation.Id))
-                    .Where(FinalizedSaleForPaymentsPredicate)
-                    .Select(operation => new { operation.Id, operation.ClientId, operation.OperationType })
-                    .ToListAsync(cancellationToken);
-                merchantOperationIds = legacySourceOperations.Where(value => value.ClientId.HasValue).Select(value => value.Id).ToArray();
-                directOperationIds = legacySourceOperations
-                    .Where(value => !value.ClientId.HasValue && value.OperationType == RetailSale)
-                    .Select(value => value.Id)
-                    .ToArray();
+                matchedOpIds.AddRange(await PaymentReferenceService.GetLinkedOperationIdsAsync(paymentsDbContext, resolved, cancellationToken));
             }
+            matchedOpIdsForSearch = matchedOpIds.Distinct().ToArray();
+        }
+
+        // Model A: MainPaymentLogs in active listings are strictly OtherPayments (MerchantId == null).
+        var otherLogs = new List<MainPaymentLog>();
+        if (!merchantId.HasValue)
+        {
+            var query = paymentsDbContext.MainPaymentLogs
+                .Include(log => log.InstallmentSubLogs)
+                .Where(log => !log.IsDeleted && log.MerchantId == null)
+                .AsQueryable();
+
+            if (lower is not null)
+            {
+                var resolvedId = resolved?.Id;
+                query = query.Where(log =>
+                    (resolvedId.HasValue && log.Id == resolvedId.Value) ||
+                    log.Reference.ToLower().Contains(lower) ||
+                    matchedOpIdsForSearch.Contains(log.OperationId) ||
+                    log.InstallmentSubLogs.Any(sub =>
+                        sub.Reference.ToLower().Contains(lower) ||
+                        (sub.TransactionReference != null && sub.TransactionReference.ToLower().Contains(lower))));
+            }
+            if (!string.IsNullOrWhiteSpace(status))
+            {
+                query = query.Where(log => log.Status == status.Trim());
+            }
+            if (openOnly == true)
+            {
+                query = query.Where(log => log.Status != PaymentCompleted && log.Status != Rejected);
+            }
+            if (operationId.HasValue)
+            {
+                query = query.Where(log => log.OperationId == operationId.Value);
+            }
+            if (isOtherPaymentsOnly)
+            {
+                var candidateOperationIds = await query.Select(log => log.OperationId).Distinct().ToArrayAsync(cancellationToken);
+                var directOperationIds = candidateOperationIds.Length == 0
+                    ? []
+                    : await operationsDbContext.OperationLogs.AsNoTracking()
+                        .Where(operation => !operation.IsDeleted && !operation.ClientId.HasValue && operation.OperationType == RetailSale && candidateOperationIds.Contains(operation.Id))
+                        .Where(FinalizedSaleForPaymentsPredicate)
+                        .Select(operation => operation.Id)
+                        .ToArrayAsync(cancellationToken);
+                query = query.Where(log => directOperationIds.Contains(log.OperationId));
+            }
+
+            otherLogs = await query.OrderByDescending(log => log.LastModifiedAt).ToListAsync(cancellationToken);
+        }
+
+        var merchantDrafts = new List<MerchantAccountCollectionDraft>();
+        if (includeMerchantCollections)
+        {
+            var draftQuery = paymentsDbContext.MerchantAccountCollectionDrafts.AsNoTracking()
+                .Include(draft => draft.Account)
+                .AsQueryable();
             if (merchantId.HasValue)
             {
-                query = query.Where(log => log.MerchantId == merchantId.Value ||
-                    (log.MerchantId == null && merchantOperationIds.Contains(log.OperationId)));
+                draftQuery = draftQuery.Where(draft => draft.Account.MerchantId == merchantId.Value);
             }
-            else if (string.Equals(scope, "MerchantAccount", StringComparison.OrdinalIgnoreCase))
+            if (operationId.HasValue)
             {
-                query = query.Where(log => log.MerchantId.HasValue || merchantOperationIds.Contains(log.OperationId));
+                draftQuery = draftQuery.Where(draft => draft.SourceOperationId == operationId.Value);
             }
-            else if (string.Equals(scope, "OtherPayments", StringComparison.OrdinalIgnoreCase) || string.Equals(scope, "DirectOperation", StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(status))
             {
-                query = query.Where(log => !log.MerchantId.HasValue && directOperationIds.Contains(log.OperationId));
+                draftQuery = draftQuery.Where(draft => draft.Status == status.Trim());
             }
+            if (openOnly == true)
+            {
+                draftQuery = draftQuery.Where(draft => draft.Status == "Draft" || draft.Status == PendingAdminReview);
+            }
+            if (lower is not null)
+            {
+                var resolvedId = resolved?.Id;
+                draftQuery = draftQuery.Where(draft =>
+                    (resolvedId.HasValue && draft.Id == resolvedId.Value) ||
+                    draft.Reference.ToLower().Contains(lower) ||
+                    (draft.TransactionReference != null && draft.TransactionReference.ToLower().Contains(lower)) ||
+                    (draft.SourceOperationId.HasValue && matchedOpIdsForSearch.Contains(draft.SourceOperationId.Value)));
+            }
+            merchantDrafts = await draftQuery
+                .OrderByDescending(draft => draft.ConfirmedAt ?? draft.DraftedAt)
+                .ToListAsync(cancellationToken);
         }
 
-        // Registered-merchant account collections and sale obligations are
-        // reviewed through the merchant account workflow. A legacy MainPaymentLog
-        // must not keep the operation in the unrelated accountant review queue.
-        if (string.Equals(scope, "MerchantAccount", StringComparison.OrdinalIgnoreCase))
-            query = query.Where(log => log.PaymentMethod != null && log.PaymentMethod != "MerchantAccount");
-
-        var total = await query.CountAsync(cancellationToken);
-        var rows = await query
-            .OrderByDescending(log => log.LastModifiedAt)
-            .Skip(request.Skip)
-            .Take(request.PageSize)
-            .ToListAsync(cancellationToken);
-        var operationIds = rows.Select(row => row.OperationId).ToArray();
-        var logIds = rows.Select(row => row.Id).ToArray();
-        var cashRecords = operationIds.Length == 0 ? [] : await paymentsDbContext.CashRecords
-            .Where(record => record.OperationId.HasValue && operationIds.Contains(record.OperationId.Value)).ToListAsync(cancellationToken);
+        var otherOperationIds = otherLogs.Select(row => row.OperationId).ToArray();
+        var allOperationIds = otherOperationIds
+            .Concat(merchantDrafts.Where(draft => draft.SourceOperationId.HasValue).Select(draft => draft.SourceOperationId!.Value))
+            .Distinct()
+            .ToArray();
+        var logIds = otherLogs.Select(row => row.Id).ToArray();
+        var cashRecords = otherOperationIds.Length == 0 ? [] : await paymentsDbContext.CashRecords
+            .Where(record => record.OperationId.HasValue && otherOperationIds.Contains(record.OperationId.Value)).ToListAsync(cancellationToken);
         var adjustments = logIds.Length == 0 ? [] : await paymentsDbContext.FinancialAdjustments
             .Where(adjustment => adjustment.PaymentLogId.HasValue && logIds.Contains(adjustment.PaymentLogId.Value)).ToListAsync(cancellationToken);
         var cashByOperation = cashRecords.GroupBy(record => record.OperationId!.Value).ToDictionary(group => group.Key, group => (IReadOnlyList<CashRecord>)group.ToList());
         var adjustmentsByLog = adjustments.GroupBy(adjustment => adjustment.PaymentLogId!.Value).ToDictionary(group => group.Key, group => (IReadOnlyList<FinancialAdjustment>)group.ToList());
-        var userLookup = await LoadUserLookupAsync(identityDbContext, rows, cancellationToken);
-        var operationLookup = await LoadPaymentOperationLookupAsync(operationsDbContext, rows.Select(row => row.OperationId), cancellationToken);
-        var merchantPaymentProjections = await LoadMerchantPaymentProjectionsAsync(rows, operationLookup, paymentsDbContext, cancellationToken);
-        var responses = rows.Select(log => ToListResponse(log, userLookup, operationLookup,
-            cashByOperation.GetValueOrDefault(log.OperationId, []),
-            adjustmentsByLog.GetValueOrDefault(log.Id, []),
-            merchantPaymentProjections.GetValueOrDefault(log.OperationId))).ToList();
 
-        return Results.Ok(new PagedResult<PaymentLogListResponse>(responses, request.Page, request.PageSize, total));
+        var userIds = otherLogs
+            .SelectMany(log => new Guid?[] { log.InitializedBy, log.AssignedTo, log.LastModifiedBy })
+            .Concat(merchantDrafts.SelectMany(draft => new Guid?[] { draft.DraftedBy, draft.AssignedTo, draft.ConfirmedBy }))
+            .Where(id => id.HasValue && id.Value != Guid.Empty)
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToArray();
+        var userLookup = await LoadUserLookupAsync(identityDbContext, userIds, cancellationToken);
+        var operationLookup = await LoadPaymentOperationLookupAsync(operationsDbContext, allOperationIds, cancellationToken);
+        var merchantLookup = merchantDrafts.Count == 0
+            ? new Dictionary<Guid, Lensee.Modules.CRM.Data.Merchant>()
+            : await LoadMerchantLookupAsync(crmDbContext, merchantDrafts.Select(draft => draft.Account.MerchantId).Distinct().ToArray(), cancellationToken);
+
+        var combined = new List<PaymentLogListResponse>(otherLogs.Count + merchantDrafts.Count);
+        combined.AddRange(otherLogs.Select(log => ToListResponse(log, userLookup, operationLookup,
+            cashByOperation.GetValueOrDefault(log.OperationId, []),
+            adjustmentsByLog.GetValueOrDefault(log.Id, []))));
+        combined.AddRange(merchantDrafts.Select(draft =>
+        {
+            PaymentOperationContext? sourceOp = draft.SourceOperationId.HasValue
+                ? operationLookup.GetValueOrDefault(draft.SourceOperationId.Value)
+                : null;
+            var isConfirmed = string.Equals(draft.Status, ConfirmedPayment, StringComparison.OrdinalIgnoreCase);
+            var isPending = draft.Status is "Draft" or PendingAdminReview;
+            return new PaymentLogListResponse(
+                draft.Id,
+                draft.SourceOperationId ?? Guid.Empty,
+                draft.Account.MerchantId,
+                sourceOp?.OperationNumber,
+                sourceOp?.OperationType ?? "MerchantCollection",
+                merchantLookup.GetValueOrDefault(draft.Account.MerchantId)?.BusinessName,
+                draft.Amount,
+                isConfirmed ? draft.Amount : 0m,
+                0m,
+                draft.PaymentMethod,
+                draft.Status,
+                draft.AssignedTo,
+                draft.ConfirmedAt ?? draft.DraftedAt,
+                GetUserDisplayName(draft.DraftedBy, userLookup),
+                GetUserDisplayName(draft.AssignedTo, userLookup),
+                GetUserDisplayName(draft.ConfirmedBy ?? draft.DraftedBy, userLookup),
+                0m,
+                draft.Amount,
+                0m,
+                0m,
+                isPending ? draft.Amount : 0m,
+                0m)
+            {
+                Reference = draft.Reference,
+                RecordKind = "MerchantCollection"
+            };
+        }));
+
+        var ordered = combined.OrderByDescending(item => item.LastModifiedAt).ThenByDescending(item => item.Id).ToList();
+        var total = ordered.Count;
+        var pageItems = ordered.Skip(request.Skip).Take(request.PageSize).ToList();
+        return Results.Ok(new PagedResult<PaymentLogListResponse>(pageItems, request.Page, request.PageSize, total));
     }
 
-    private static async Task<IResult> GetPaymentLogAsync(Guid id, PaymentsDbContext paymentsDbContext, OperationsDbContext operationsDbContext, IdentityDbContext identityDbContext, CancellationToken cancellationToken)
+    private static async Task<IResult> GetPaymentLogAsync(Guid id, PaymentsDbContext paymentsDbContext, OperationsDbContext operationsDbContext, IdentityDbContext identityDbContext, MerchantAccountService merchantAccountService, CancellationToken cancellationToken)
     {
         var log = await paymentsDbContext.MainPaymentLogs
             .Include(value => value.InstallmentSubLogs.OrderByDescending(sub => sub.DraftedAt))
@@ -1791,7 +1845,7 @@ public static class PaymentsEndpoints
             .Select(value => value!.Value);
         var userLookup = await LoadUserLookupAsync(identityDbContext, userIds, cancellationToken);
         var operationLookup = await LoadPaymentOperationLookupAsync(operationsDbContext, [log.OperationId], cancellationToken);
-        var merchantPaymentProjections = await LoadMerchantPaymentProjectionsAsync([log], operationLookup, paymentsDbContext, cancellationToken);
+        var merchantPaymentProjections = await LoadMerchantPaymentProjectionsAsync([log], operationLookup, paymentsDbContext, merchantAccountService, cancellationToken);
         return Results.Ok(ToDetailResponse(log, cashRecords, adjustments, userLookup, operationLookup, merchantPaymentProjections.GetValueOrDefault(log.OperationId)));
     }
 
@@ -1802,6 +1856,7 @@ public static class PaymentsEndpoints
         Guid? operationId,
         int? page,
         int? pageSize,
+        string? search,
         PaymentsDbContext paymentsDbContext,
         OperationsDbContext operationsDbContext,
         CrmDbContext crmDbContext,
@@ -1810,17 +1865,29 @@ public static class PaymentsEndpoints
     {
         scope ??= httpContext.Request.Path.Value?.Contains("/other-payments", StringComparison.OrdinalIgnoreCase) == true
             ? "OtherPayments"
-            : httpContext.Request.Path.Value?.Contains("/merchant-account-payments", StringComparison.OrdinalIgnoreCase) == true
-                ? "MerchantAccount"
-                : null;
+            : null;
+        var isOtherPaymentsOnly = string.Equals(scope, "OtherPayments", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(scope, "DirectOperation", StringComparison.OrdinalIgnoreCase);
         var request = new PageRequest(page ?? 1, pageSize ?? 100);
+        var searchTerm = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        var resolvedSearch = searchTerm is null
+            ? null
+            : await PaymentReferenceService.ResolveRecordAsync(paymentsDbContext, searchTerm, cancellationToken);
+        HashSet<Guid> resolvedColLinkedOpIds = resolvedSearch is { Kind: "COL" }
+            ? [.. await PaymentReferenceService.GetLinkedOperationIdsAsync(paymentsDbContext, resolvedSearch, cancellationToken)]
+            : [];
 
+        // Model A: Exclude merchant shadow MainPaymentLogs; real merchant history comes from
+        // MerchantAccountCollectionDrafts (COL-*), CashRecords, and FinancialAdjustments.
         var logsQuery = paymentsDbContext.MainPaymentLogs.AsNoTracking()
             .Include(log => log.InstallmentSubLogs)
-            .Where(log => !log.IsDeleted)
+            .Where(log => !log.IsDeleted && log.MerchantId == null)
             .AsQueryable();
         var cashQuery = paymentsDbContext.CashRecords.AsNoTracking().AsQueryable();
         var adjustmentsQuery = paymentsDbContext.FinancialAdjustments.AsNoTracking().AsQueryable();
+        var collectionsQuery = paymentsDbContext.MerchantAccountCollectionDrafts.AsNoTracking()
+            .Include(draft => draft.Account)
+            .AsQueryable();
 
         if (merchantId.HasValue)
         {
@@ -1828,40 +1895,31 @@ public static class PaymentsEndpoints
                 .Where(operation => !operation.IsDeleted && operation.ClientId == merchantId.Value)
                 .Select(operation => operation.Id)
                 .ToArrayAsync(cancellationToken);
-            logsQuery = logsQuery.Where(log => log.MerchantId == merchantId.Value ||
-                (log.MerchantId == null && merchantOperationIds.Contains(log.OperationId)));
+            logsQuery = logsQuery.Where(_ => false);
             cashQuery = cashQuery.Where(record => record.MerchantId == merchantId.Value ||
                 (record.OperationId.HasValue && merchantOperationIds.Contains(record.OperationId.Value)));
             adjustmentsQuery = adjustmentsQuery.Where(adjustment => adjustment.MerchantId == merchantId.Value);
+            collectionsQuery = collectionsQuery.Where(draft => draft.Account.MerchantId == merchantId.Value);
         }
         if (operationId.HasValue)
         {
             logsQuery = logsQuery.Where(log => log.OperationId == operationId.Value);
             cashQuery = cashQuery.Where(record => record.OperationId == operationId.Value);
             adjustmentsQuery = adjustmentsQuery.Where(adjustment => adjustment.OperationId == operationId.Value);
+            collectionsQuery = collectionsQuery.Where(draft => draft.SourceOperationId == operationId.Value);
         }
 
-        if (string.Equals(scope, "MerchantAccount", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(scope, "OtherPayments", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(scope, "DirectOperation", StringComparison.OrdinalIgnoreCase) ||
-            merchantId.HasValue)
+        if (isOtherPaymentsOnly)
         {
-            // Suppress pre-finalization payment-log events from the payment
-            // history. Real cash and adjustment events stay auditable below.
             var eligibleOperationIds = await operationsDbContext.OperationLogs.AsNoTracking()
-                .Where(operation => !operation.IsDeleted &&
-                    (!merchantId.HasValue || operation.ClientId == merchantId.Value))
+                .Where(operation => !operation.IsDeleted && !operation.ClientId.HasValue && operation.OperationType == RetailSale)
                 .Where(FinalizedSaleForPaymentsPredicate)
                 .Select(operation => operation.Id)
                 .ToArrayAsync(cancellationToken);
             logsQuery = logsQuery.Where(log => eligibleOperationIds.Contains(log.OperationId));
+            collectionsQuery = collectionsQuery.Where(_ => false);
         }
 
-        // History is a merged view across three independently stored sources.
-        // Fetch only the source rows that can contribute to the requested page.
-        // The top (skip + page size) rows of each source are sufficient to
-        // produce that prefix of the merged ordering; do not materialize the
-        // entire ledger or use a fixed arbitrary history cap.
         var historySourceWindow = request.Skip + request.PageSize;
         var logs = await logsQuery.OrderByDescending(log => log.LastModifiedAt).ThenByDescending(log => log.Id)
             .Take(historySourceWindow).ToListAsync(cancellationToken);
@@ -1869,17 +1927,23 @@ public static class PaymentsEndpoints
             .Take(historySourceWindow).ToListAsync(cancellationToken);
         var adjustments = await adjustmentsQuery.OrderByDescending(adjustment => adjustment.CreatedAt).ThenByDescending(adjustment => adjustment.Id)
             .Take(historySourceWindow).ToListAsync(cancellationToken);
+        var collectionDrafts = await collectionsQuery
+            .OrderByDescending(draft => draft.ConfirmedAt ?? draft.DraftedAt)
+            .ThenByDescending(draft => draft.Id)
+            .Take(historySourceWindow)
+            .ToListAsync(cancellationToken);
 
         var operationIds = logs.Select(log => log.OperationId)
             .Concat(cashRecords.Where(record => record.OperationId.HasValue).Select(record => record.OperationId!.Value))
             .Concat(adjustments.Where(adjustment => adjustment.OperationId.HasValue).Select(adjustment => adjustment.OperationId!.Value))
+            .Concat(collectionDrafts.Where(draft => draft.SourceOperationId.HasValue).Select(draft => draft.SourceOperationId!.Value))
             .Distinct()
             .ToArray();
         var operationLookup = await LoadPaymentOperationLookupAsync(operationsDbContext, operationIds, cancellationToken);
 
-        var merchantIds = logs.Select(log => log.MerchantId)
-            .Concat(operationLookup.Values.Select(operation => operation.MerchantId))
+        var merchantIds = operationLookup.Values.Select(operation => operation.MerchantId)
             .Concat(adjustments.Select(adjustment => (Guid?)adjustment.MerchantId))
+            .Concat(collectionDrafts.Select(draft => (Guid?)draft.Account.MerchantId))
             .Where(id => id.HasValue)
             .Select(id => id!.Value)
             .Distinct()
@@ -1892,33 +1956,67 @@ public static class PaymentsEndpoints
                 .Concat(log.InstallmentSubLogs.Select(sub => sub.ConfirmedBy)))
             .Concat(cashRecords.Select(record => (Guid?)record.CreatedBy))
             .Concat(adjustments.Select(adjustment => (Guid?)adjustment.CreatedBy))
+            .Concat(collectionDrafts.SelectMany(draft => new Guid?[] { draft.DraftedBy, draft.ConfirmedBy }))
             .Where(id => id.HasValue && id.Value != Guid.Empty)
             .Select(id => id!.Value)
             .Distinct()
             .ToArray();
         var userLookup = await LoadUserLookupAsync(identityDbContext, userIds, cancellationToken);
 
-        // The ledger is a current-state list: render one row per payment operation,
-        // choosing the most recently updated payment event for its visible status.
-        // The expanded detail view remains the place for the complete event trail.
         var rows = new List<PaymentHistoryResponse>();
         rows.AddRange(BuildHistoryRowsFromLogs(logs, operationLookup, merchantLookup, userLookup));
         rows.AddRange(BuildHistoryRowsFromCashRecords(cashRecords, operationLookup, merchantLookup, userLookup));
         rows.AddRange(BuildHistoryRowsFromAdjustments(adjustments, operationLookup, merchantLookup, userLookup));
+        rows.AddRange(collectionDrafts.Select(draft =>
+        {
+            PaymentOperationContext? sourceOp = draft.SourceOperationId.HasValue
+                ? operationLookup.GetValueOrDefault(draft.SourceOperationId.Value)
+                : null;
+            var merchantName = merchantLookup.GetValueOrDefault(draft.Account.MerchantId)?.BusinessName;
+            return new PaymentHistoryResponse(
+                draft.Id,
+                "MerchantCollection",
+                draft.SourceOperationId,
+                sourceOp?.OperationNumber,
+                sourceOp?.OperationType ?? "MerchantCollection",
+                draft.Account.MerchantId,
+                merchantName,
+                merchantName,
+                draft.PaymentMethod,
+                draft.Amount,
+                draft.Status,
+                draft.ConfirmedAt ?? draft.DraftedAt,
+                GetUserDisplayName(draft.ConfirmedBy ?? draft.DraftedBy, userLookup),
+                draft.Notes)
+            {
+                Reference = draft.Reference,
+                TransactionReference = PaymentReferenceService.FormatExternalTransactionReference(draft.PaymentMethod, draft.TransactionReference)
+            };
+        }));
 
         var scopedRows = rows.AsEnumerable();
-        if (string.Equals(scope, "MerchantAccount", StringComparison.OrdinalIgnoreCase))
-        {
-            scopedRows = scopedRows.Where(row => row.MerchantId.HasValue);
-        }
-        else if (string.Equals(scope, "OtherPayments", StringComparison.OrdinalIgnoreCase) || string.Equals(scope, "DirectOperation", StringComparison.OrdinalIgnoreCase))
+        if (isOtherPaymentsOnly)
         {
             scopedRows = scopedRows.Where(row => !row.MerchantId.HasValue && string.Equals(row.OperationType, RetailSale, StringComparison.OrdinalIgnoreCase));
         }
+        if (searchTerm is not null)
+        {
+            scopedRows = scopedRows.Where(row =>
+                (resolvedSearch is not null && (
+                    row.Id == resolvedSearch.Id ||
+                    row.PaymentLogId == resolvedSearch.Id ||
+                    (row.OperationId.HasValue && resolvedColLinkedOpIds.Contains(row.OperationId.Value)))) ||
+                (!string.IsNullOrWhiteSpace(row.Reference) && row.Reference.Contains(searchTerm, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(row.OperationNumber) && row.OperationNumber.Contains(searchTerm, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(row.TransactionReference) && row.TransactionReference.Contains(searchTerm, StringComparison.OrdinalIgnoreCase)));
+        }
         var ordered = scopedRows
-            .GroupBy(row => row.OperationId.HasValue ? $"operation:{row.OperationId.Value:D}" : $"record:{row.RecordType}:{row.Id:D}", StringComparer.Ordinal)
+            .GroupBy(row => row.RecordType is "MerchantCollection" or "FinancialAdjustment" || !row.OperationId.HasValue
+                ? $"record:{row.RecordType}:{row.Id:D}"
+                : $"operation:{row.OperationId.Value:D}", StringComparer.Ordinal)
             .Select(group => group
-                .OrderByDescending(row => row.HappenedAt)
+                .OrderByDescending(row => resolvedSearch is not null && row.Id == resolvedSearch.Id)
+                .ThenByDescending(row => row.HappenedAt)
                 .ThenByDescending(row => row.RecordType, StringComparer.Ordinal)
                 .ThenByDescending(row => row.Id)
                 .First())
@@ -1931,104 +2029,6 @@ public static class PaymentsEndpoints
             .ToList();
 
         return Results.Ok(new PagedResult<PaymentHistoryResponse>(pageItems, request.Page, request.PageSize, ordered.Count));
-    }
-
-    private static async Task<IResult> InitializePaymentLogAsync(
-        InitializePaymentRequest request,
-        PaymentsDbContext paymentsDbContext,
-        OperationsDbContext operationsDbContext,
-        IdentityDbContext identityDbContext,
-        SharedDbContext sharedDbContext,
-        HttpContext httpContext,
-        ICurrentUser currentUser,
-        MerchantAccountService merchantAccountService,
-        PaymentIdempotencyService paymentIdempotencyService,
-        IClock clock,
-        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
-        CancellationToken cancellationToken)
-    {
-        await using var idempotency = await paymentIdempotencyService.StartAsync(idempotencyKey, "POST /api/v1/payments/initialize", request, cancellationToken);
-        if (idempotency.Result is not null)
-        {
-            return idempotency.Result;
-        }
-
-        var operation = await operationsDbContext.OperationLogs
-            .Include(value => value.OperationLines)
-            .FirstOrDefaultAsync(value => value.Id == request.OperationId && !value.IsDeleted, cancellationToken);
-        if (operation is null)
-        {
-            return Results.NotFound();
-        }
-        if (operation.ClientId is not { } merchantId)
-        {
-            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.OperationId)] = ["Operation must be linked to a registered merchant."] });
-        }
-        var total = CalculatePaymentTotal(operation);
-        if (total <= 0)
-        {
-            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.OperationId)] = ["Operation does not create a positive payment amount."] });
-        }
-
-        var existing = await paymentsDbContext.MainPaymentLogs.FirstOrDefaultAsync(value => value.OperationId == request.OperationId && !value.IsDeleted, cancellationToken);
-        if (existing is not null)
-        {
-            var existingLookup = await LoadUserLookupAsync(identityDbContext, [existing], cancellationToken);
-            var existingOperationLookup = await LoadPaymentOperationLookupAsync(operationsDbContext, [existing.OperationId], cancellationToken);
-            var existingCashRecords = await LoadCashRecordsForLogAsync(paymentsDbContext, existing, cancellationToken);
-            var existingAdjustments = await LoadAdjustmentsForLogAsync(paymentsDbContext, existing, cancellationToken);
-            return await paymentIdempotencyService.CompleteAsync(
-                idempotency,
-                ToDetailResponse(existing, existingCashRecords, existingAdjustments, existingLookup, existingOperationLookup),
-                StatusCodes.Status200OK,
-                cancellationToken);
-        }
-
-        var paymentMethod = NormalizePaymentMethod(request.PaymentMethod);
-        if (paymentMethod is null)
-        {
-            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.PaymentMethod)] = ["Payment method is required and must be CashHandToHand, BankTransfer, or MerchantAccount."] });
-        }
-        if (!IsPaymentEligible(operation))
-        {
-            return Results.Conflict(new { code = "payment-ineligible", detail = "Payments can only be initialized for finalized sales or a positive finalized exchange." });
-        }
-
-        var now = clock.EgyptNow;
-        var assignedTo = await SelectLeastLoadedAccountantAsync(identityDbContext, paymentsDbContext, cancellationToken);
-        var log = new MainPaymentLog
-        {
-            Id = Guid.NewGuid(),
-            OperationId = operation.Id,
-            MerchantId = merchantId,
-            Scope = "MerchantAccount",
-            TotalAmount = total,
-            AmountPaid = 0,
-            PendingAmount = 0,
-            PaymentMethod = paymentMethod,
-            Status = PendingAccountant,
-            InitializedBy = currentUser.UserId ?? Guid.Empty,
-            InitializedAt = now,
-            AssignedTo = assignedTo,
-            AssignedAt = assignedTo.HasValue ? now : null,
-            LastModifiedBy = currentUser.UserId,
-            LastModifiedAt = now,
-            Notes = request.Notes
-        };
-
-        await SharedDbTransaction.ExecuteAsync(paymentsDbContext, async () =>
-            {
-                paymentsDbContext.MainPaymentLogs.Add(log);
-                await AddPaymentAuditAsync(identityDbContext, currentUser, httpContext, "PaymentLogInitialized", log.Id, new { log.OperationId, log.TotalAmount, log.PaymentMethod }, now, cancellationToken);
-                AddPaymentWorkflowAudit(paymentsDbContext, "PaymentLogInitialized", null, log.Status, log.MerchantId, log.OperationId, log.Id, null, currentUser.UserId ?? Guid.Empty, now, log.TotalAmount, log.PaymentMethod, null, httpContext, idempotencyKey, null);
-                await PersistenceBoundary.CommitAsync(paymentsDbContext, cancellationToken);
-                await PersistenceBoundary.CommitAsync(identityDbContext, cancellationToken);
-            }, cancellationToken, identityDbContext, sharedDbContext);
-        var userLookup = await LoadUserLookupAsync(identityDbContext, [log], cancellationToken);
-        var operationLookup = await LoadPaymentOperationLookupAsync(operationsDbContext, [log.OperationId], cancellationToken);
-        var cashRecords = await LoadCashRecordsForLogAsync(paymentsDbContext, log, cancellationToken);
-        var adjustments = await LoadAdjustmentsForLogAsync(paymentsDbContext, log, cancellationToken);
-        return await paymentIdempotencyService.CompleteAsync(idempotency, ToDetailResponse(log, cashRecords, adjustments, userLookup, operationLookup), StatusCodes.Status201Created, cancellationToken);
     }
 
     private static async Task<IResult> AssignPaymentLogAsync(
@@ -2067,6 +2067,12 @@ public static class PaymentsEndpoints
                 return;
             }
 
+            if (log.MerchantId.HasValue || string.Equals(log.Scope, "MerchantAccount", StringComparison.OrdinalIgnoreCase))
+            {
+                transactionResult = Results.Conflict(new { code = "merchant-payment-log-readonly", detail = "Legacy merchant payment logs are read-only; manage merchant collections through the Merchant Account workflow." });
+                return;
+            }
+
             if (log.Status == PaymentCompleted)
             {
                 transactionResult = Results.ValidationProblem(new Dictionary<string, string[]> { ["status"] = ["Completed payment logs cannot be assigned or reassigned."] });
@@ -2100,7 +2106,7 @@ public static class PaymentsEndpoints
                 log.MerchantId,
                 log.OperationId,
                 "PaymentAssigned",
-                $"Payment log {log.Id:N} was assigned to accountant workflow.",
+                $"Payment {log.Reference} was assigned to accountant workflow.",
                 log.AssignedTo,
                 log.AssignedTo.HasValue ? null : LenseeRoles.Accountant,
                 now),
@@ -2177,9 +2183,9 @@ public static class PaymentsEndpoints
                 .Where(value => value.Id == log.OperationId && !value.IsDeleted)
                 .Select(value => value.ClientId)
                 .SingleOrDefaultAsync(cancellationToken);
-            if (effectiveMerchantId.HasValue && MerchantAccountService.IsMovementMethod(log.PaymentMethod))
+            if (effectiveMerchantId.HasValue || string.Equals(log.Scope, "MerchantAccount", StringComparison.OrdinalIgnoreCase))
             {
-                transactionResult = Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(id)] = ["Registered-merchant movement collections must use the merchant-account approval workflow."] });
+                transactionResult = Results.Conflict(new { code = "merchant-payment-log-readonly", detail = "Registered-merchant collections must use the merchant-account approval workflow; legacy merchant payment logs are read-only." });
                 return;
             }
             if (string.Equals(currentUser.Role, LenseeRoles.Accountant, StringComparison.OrdinalIgnoreCase) &&
@@ -2227,7 +2233,7 @@ public static class PaymentsEndpoints
                 SubLogStatus = request.SubmitForReview ? PendingAdminReview : Draft,
                 DraftedBy = currentUser.UserId ?? Guid.Empty,
                 DraftedAt = now,
-                Notes = string.IsNullOrWhiteSpace(request.Notes) ? "0" : request.Notes.Trim()
+                Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim()
             };
             paymentsDbContext.InstallmentSubLogs.Add(subLog);
             log.PendingAmount += subLog.Amount;
@@ -2242,7 +2248,7 @@ public static class PaymentsEndpoints
             {
                 await eventPublisher.PublishAsync(new PaymentWorkflowChangedEvent(
                     log.Id, log.MerchantId, log.OperationId, "PaymentSubLogDrafted",
-                    $"A payment sub-log for {request.Amount:0.####} is awaiting Admin review.", null, LenseeRoles.Admin, now), cancellationToken);
+                    $"A payment sub-log for {request.Amount:#,##0.00} is awaiting Admin review.", null, LenseeRoles.Admin, now), cancellationToken);
             }
             await PersistenceBoundary.CommitAsync(paymentsDbContext, cancellationToken);
             await PersistenceBoundary.CommitAsync(identityDbContext, cancellationToken);
@@ -2501,6 +2507,10 @@ public static class PaymentsEndpoints
                 log.LastModifiedBy = currentUser.UserId;
                 log.LastModifiedAt = now;
             }
+            else if (returnEntitlement is not null)
+            {
+                FailedDeliveryReturnFinanceRepairService.CloseLogAfterSettlement(paymentsDbContext, log, returnEntitlement, now, currentUser.UserId ?? Guid.Empty);
+            }
 
             var approvalAction = refund ? "CashRefundApproved" : "CashReceiptApproved";
             await AddPaymentAuditAsync(identityDbContext, currentUser, httpContext, approvalAction, log.Id, new { cashRecord.Id, cashRecord.Amount }, now, cancellationToken);
@@ -2510,7 +2520,7 @@ public static class PaymentsEndpoints
                 log.MerchantId,
                 log.OperationId,
                 approvalAction,
-                $"{(refund ? "Cash refund" : "Cash receipt")} {log.Id:N} was approved.",
+                $"{(refund ? "Cash refund" : "Cash receipt")} {log.Reference} was approved.",
                 null,
                 null,
                 now), cancellationToken);
@@ -2577,7 +2587,7 @@ public static class PaymentsEndpoints
             // Without a row lock two reviewers can both observe a pending receipt
             // and one can overwrite the other's final state.
             if (paymentsDbContext.Database.IsRelational())
-                await paymentsDbContext.Database.ExecuteSqlInterpolatedAsync($"select 1 from \"CashRecords\" where \"Id\" = {record.Id} for update", cancellationToken);
+                await paymentsDbContext.Database.ExecuteSqlInterpolatedAsync($"select 1 from payments.cash_records where id = {record.Id} for update", cancellationToken);
 
             var now = clock.EgyptNow;
             record.Status = "Cancelled";
@@ -2700,6 +2710,7 @@ public static class PaymentsEndpoints
                 return;
             }
 
+            var previousLogStatus = log.Status;
             RecalculateInstallmentAggregates(log);
             if (status == ConfirmedPayment && log.AmountPaid + log.PendingAmount > log.TotalAmount)
             {
@@ -2753,12 +2764,32 @@ public static class PaymentsEndpoints
                 cancellationToken);
             if (log.Status == PaymentCompleted)
             {
+                if (previousLogStatus != PaymentCompleted)
+                {
+                    AddPaymentWorkflowAudit(
+                        paymentsDbContext,
+                        "PaymentCompleted",
+                        previousLogStatus,
+                        PaymentCompleted,
+                        effectiveMerchantId,
+                        log.OperationId,
+                        log.Id,
+                        null,
+                        currentUser.UserId ?? Guid.Empty,
+                        now,
+                        log.AmountPaid,
+                        subLog.PaymentMethod,
+                        "Completed: all payment sub-logs confirmed.",
+                        httpContext,
+                        idempotencyKey,
+                        null);
+                }
                 await eventPublisher.PublishAsync(new PaymentWorkflowChangedEvent(
                     log.Id,
                     log.MerchantId,
                     log.OperationId,
                     "PaymentCompleted",
-                    $"Payment log {log.Id:N} is completed.",
+                    $"Payment {log.Reference} is completed.",
                     null,
                     LenseeRoles.Admin,
                     now),
@@ -2862,6 +2893,16 @@ public static class PaymentsEndpoints
                 cashResult = Results.Conflict(new { code = "payment-ineligible", detail = "Cash receipts require a finalized eligible operation." });
                 return;
             }
+            if (paymentType == CashRefund && lockedOperation.ClientId.HasValue)
+            {
+                cashResult = Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.PaymentType)] = ["Merchant refunds must use the merchant refund approval workflow."] });
+                return;
+            }
+            if (lockedOperation.ClientId.HasValue)
+            {
+                cashResult = Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.OperationId)] = ["Registered-merchant collections must be submitted through the merchant-account approval workflow."] });
+                return;
+            }
 
             var mainLogId = await paymentsDbContext.MainPaymentLogs
                 .Where(value => value.OperationId == lockedOperation.Id && !value.IsDeleted)
@@ -2878,9 +2919,6 @@ public static class PaymentsEndpoints
                 cashResult = Results.Conflict(new { code = "payment-ineligible", detail = "The operation payment log is no longer active." });
                 return;
             }
-            // Scope is determined by the registered merchant on the source payment log,
-            // never by the movement/settlement label. Registered-merchant cash receipts
-            // must use the shared merchant-account collection workflow as well.
             var effectiveMerchantId = mainLog.MerchantId ?? lockedOperation.ClientId;
             if (paymentType == CashRefund && effectiveMerchantId.HasValue)
             {
@@ -2954,13 +2992,136 @@ public static class PaymentsEndpoints
             .FirstOrDefaultAsync(value => value.OperationNumber == reference && !value.IsDeleted, cancellationToken);
     }
 
+    private static async Task<IResult> ResolvePaymentReferenceAsync(
+        string reference,
+        PaymentsDbContext paymentsDbContext,
+        OperationsDbContext operationsDbContext,
+        CrmDbContext crmDbContext,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await PaymentReferenceService.ResolveRecordAsync(paymentsDbContext, reference, cancellationToken);
+        if (resolved is null) return Results.NotFound();
+
+        PaymentReferenceLookupDetails? details = resolved.Kind switch
+        {
+            "PAY" => await paymentsDbContext.MainPaymentLogs.AsNoTracking()
+                .Where(value => value.Id == resolved.Id && !value.IsDeleted)
+                .Select(value => new PaymentReferenceLookupDetails(
+                    value.TotalAmount, value.Status, value.PaymentMethod, null,
+                    value.OperationId, value.MerchantId, value.Id, value.LastModifiedAt))
+                .FirstOrDefaultAsync(cancellationToken),
+            "COL" => await paymentsDbContext.MerchantAccountCollectionDrafts.AsNoTracking()
+                .Include(value => value.Account)
+                .Where(value => value.Id == resolved.Id)
+                .Select(value => new PaymentReferenceLookupDetails(
+                    value.Amount, value.Status, value.PaymentMethod, value.TransactionReference,
+                    value.SourceOperationId, value.Account.MerchantId, null, value.DraftedAt))
+                .FirstOrDefaultAsync(cancellationToken),
+            "SUB" => await paymentsDbContext.InstallmentSubLogs.AsNoTracking()
+                .Include(value => value.MainLog)
+                .Where(value => value.Id == resolved.Id && !value.MainLog.IsDeleted)
+                .Select(value => new PaymentReferenceLookupDetails(
+                    value.Amount, value.SubLogStatus, value.PaymentMethod, value.TransactionReference,
+                    value.MainLog.OperationId, value.MainLog.MerchantId, value.MainLogId, value.DraftedAt))
+                .FirstOrDefaultAsync(cancellationToken),
+            "CASH" or "REF" => await paymentsDbContext.CashRecords.AsNoTracking()
+                .Where(value => value.Id == resolved.Id)
+                .Select(value => new PaymentReferenceLookupDetails(
+                    value.Amount, value.Status, value.SubType, value.TransactionReference,
+                    value.OperationId, value.MerchantId, null, value.PaymentDate))
+                .FirstOrDefaultAsync(cancellationToken),
+            "ADJ" => await paymentsDbContext.FinancialAdjustments.AsNoTracking()
+                .Where(value => value.Id == resolved.Id)
+                .Select(value => new PaymentReferenceLookupDetails(
+                    value.Amount, value.Status, value.RefundPaymentMethod ?? value.AdjustmentType, value.RefundTransactionReference,
+                    value.OperationId, value.MerchantId, value.PaymentLogId, value.CreatedAt))
+                .FirstOrDefaultAsync(cancellationToken),
+            _ => null
+        };
+        if (details is null) return Results.NotFound();
+
+        var effectiveOperationId = details.OperationId;
+        if (!effectiveOperationId.HasValue && resolved.Kind == "COL")
+        {
+            var colLinkedOps = await PaymentReferenceService.GetLinkedOperationIdsAsync(paymentsDbContext, resolved, cancellationToken);
+            if (colLinkedOps.Count == 1) effectiveOperationId = colLinkedOps[0];
+        }
+
+        string? operationNumber = null;
+        Guid? effectiveMerchantId = details.MerchantId;
+        if (effectiveOperationId is { } opId)
+        {
+            var op = await operationsDbContext.OperationLogs.AsNoTracking()
+                .Where(value => value.Id == opId && !value.IsDeleted)
+                .Select(value => new { value.OperationNumber, value.ClientId })
+                .FirstOrDefaultAsync(cancellationToken);
+            operationNumber = op?.OperationNumber;
+            effectiveMerchantId ??= op?.ClientId;
+        }
+        var merchantName = effectiveMerchantId is { } merchId
+            ? await crmDbContext.Merchants.AsNoTracking()
+                .Where(value => value.Id == merchId && !value.IsDeleted)
+                .Select(value => value.BusinessName)
+                .FirstOrDefaultAsync(cancellationToken)
+            : null;
+        var externalRef = PaymentReferenceService.FormatExternalTransactionReference(details.PaymentMethod, details.TransactionReference);
+        var receiptReportType = resolved.Kind == "CASH"
+            || string.Equals(details.PaymentMethod, "CashHandToHand", StringComparison.OrdinalIgnoreCase)
+            ? "cash-receipt"
+            : "payment-receipt";
+
+        return Results.Ok(new
+        {
+            kind = resolved.Kind,
+            id = resolved.Id,
+            reference = resolved.Reference,
+            matchedAlias = resolved.MatchedAlias,
+            amount = details.Amount,
+            status = details.Status,
+            paymentMethod = details.PaymentMethod,
+            transactionReference = externalRef,
+            operationId = effectiveOperationId,
+            operationNumber,
+            merchantId = effectiveMerchantId,
+            merchantName,
+            paymentLogId = details.PaymentLogId,
+            happenedAt = details.HappenedAt,
+            receiptReportType
+        });
+    }
+
+    private sealed record PaymentReferenceLookupDetails(
+        decimal Amount,
+        string Status,
+        string? PaymentMethod,
+        string? TransactionReference,
+        Guid? OperationId,
+        Guid? MerchantId,
+        Guid? PaymentLogId,
+        DateTime HappenedAt);
+
     private static async Task<IResult> ResolvePaymentOperationAsync(
         string? reference,
         OperationsDbContext operationsDbContext,
         PaymentsDbContext paymentsDbContext,
+        MerchantAccountService merchantAccountService,
         CancellationToken cancellationToken)
     {
         var operation = await ResolveOperationReferenceAsync(operationsDbContext, reference, cancellationToken);
+        if (operation is null && !string.IsNullOrWhiteSpace(reference))
+        {
+            var resolved = await PaymentReferenceService.ResolveRecordAsync(paymentsDbContext, reference, cancellationToken);
+            if (resolved is not null)
+            {
+                var linkedOperationIds = await PaymentReferenceService.GetLinkedOperationIdsAsync(paymentsDbContext, resolved, cancellationToken);
+                if (linkedOperationIds.Count == 1)
+                {
+                    var linkedOpId = linkedOperationIds[0];
+                    operation = await operationsDbContext.OperationLogs
+                        .FirstOrDefaultAsync(value => value.Id == linkedOpId && !value.IsDeleted, cancellationToken);
+                }
+            }
+        }
         if (operation is null)
         {
             return Results.NotFound(new { code = "operation-not-found", detail = "Operation must exist. Use the full operation ID or operation code." });
@@ -2971,36 +3132,19 @@ public static class PaymentsEndpoints
             .OrderByDescending(value => value.LastModifiedAt)
             .Select(value => (Guid?)value.Id)
             .FirstOrDefaultAsync(cancellationToken);
-        var merchantCapacity = operation.ClientId.HasValue
-            ? await paymentsDbContext.MerchantOperationObligations.AsNoTracking()
-                .Where(value => value.OperationId == operation.Id)
-                .Select(value => new
-                {
-                    value.AccountId,
-                    value.OriginalAmount,
-                    Allocated = paymentsDbContext.EffectiveCreditAllocations()
-                        .Where(allocation => allocation.ObligationId == value.Id && allocation.Entry.CreditAmount > 0)
-                        .Sum(allocation => (decimal?)allocation.Amount) ?? 0m
-                })
-                .SingleOrDefaultAsync(cancellationToken)
-            : null;
-        var settlementAmount = merchantCapacity?.OriginalAmount;
-        if (merchantCapacity is not null)
+        decimal? settlementAmount = null;
+        decimal? remainingAmount = null;
+        if (operation.ClientId.HasValue)
         {
-            var operationEntries = await paymentsDbContext.MerchantAccountEntries.AsNoTracking()
-                .Where(value => value.AccountId == merchantCapacity.AccountId && value.OperationId == operation.Id && value.Status == "Posted")
-                .Select(value => new { value.EntryType, value.DebitAmount, value.CreditAmount })
-                .ToListAsync(cancellationToken);
-            var saleTotal = operationEntries.Where(value => value.EntryType == "SaleCharge").Sum(value => value.DebitAmount);
-            if (saleTotal > 0m)
+            var capacity = await merchantAccountService.GetOperationCollectionCapacityAsync(
+                operation.ClientId.Value, operation.Id, cancellationToken);
+            if (capacity is not null)
             {
-                var credits = operationEntries.Where(value => value.EntryType is "ReturnCredit" or "ExchangeCredit").Sum(value => value.CreditAmount);
-                var charges = operationEntries.Where(value => value.EntryType is "AdditionalCharge" or "ExchangeSurcharge").Sum(value => value.DebitAmount);
-                settlementAmount = Math.Max(saleTotal + charges - credits, 0m);
+                settlementAmount = capacity.OriginalAmount;
+                remainingAmount = capacity.RemainingAmount;
             }
         }
-        var remainingAmount = settlementAmount is null ? (decimal?)null : Math.Max(settlementAmount.Value - merchantCapacity!.Allocated, 0m);
-        var permittedNextActions = IsFinalizedSaleForPayments(operation) && (!operation.ClientId.HasValue || remainingAmount > 0)
+        var permittedNextActions = IsFinalizedSaleForPayments(operation) && (!operation.ClientId.HasValue || remainingAmount > 0m)
             ? new[] { "record-collection" }
             : [];
         return Results.Ok(new PaymentOperationResolutionResponse(
@@ -3012,11 +3156,11 @@ public static class PaymentsEndpoints
             "Operation",
             operation.Id,
             operation.ClientId.HasValue ? "MerchantAccount" : "OtherPayments",
-            paymentLogId.HasValue ? $"PAY-{paymentLogId.Value:N}"[..12].ToUpperInvariant() : null,
+            paymentLogId.HasValue ? await paymentsDbContext.MainPaymentLogs.AsNoTracking().Where(value => value.Id == paymentLogId.Value).Select(value => value.Reference).FirstOrDefaultAsync(cancellationToken) : null,
             operation.Status,
             permittedNextActions,
             settlementAmount,
-            merchantCapacity?.Allocated,
+            settlementAmount.HasValue && remainingAmount.HasValue ? Math.Max(settlementAmount.Value - remainingAmount.Value, 0m) : null,
             remainingAmount));
     }
 
@@ -3104,6 +3248,15 @@ public static class PaymentsEndpoints
             query = query.Where(value => value.MerchantId == merchantId.Value);
 
         var entitlements = await query.OrderBy(value => value.Status).ThenByDescending(value => value.CreatedAt).ToListAsync(cancellationToken);
+        var returnOpIds = entitlements.Select(value => value.ReturnOperationId).Distinct().ToArray();
+        var changeOperationIds = returnOpIds.Length == 0
+            ? new HashSet<Guid>()
+            : (await operationsDbContext.OperationLogs.AsNoTracking()
+                .Where(op => returnOpIds.Contains(op.Id) && op.OperationType == "Change")
+                .Select(op => op.Id)
+                .ToListAsync(cancellationToken)).ToHashSet();
+        if (changeOperationIds.Count > 0)
+            entitlements = entitlements.Where(value => !changeOperationIds.Contains(value.ReturnOperationId)).ToList();
         var entitlementIds = entitlements.Select(value => value.Id).ToArray();
         var waiverRows = entitlementIds.Length == 0
             ? []
@@ -3157,14 +3310,16 @@ public static class PaymentsEndpoints
                 ? Math.Max(0m, recordedAmount - totalSettled - totalWaived - value.ReservedAmount)
                 : 0m;
             var sourceAvailable = value.OriginalSaleOperationId.HasValue ? available : 0m;
-            var scopeAvailable = value.OriginalSaleOperationId.HasValue ? 0m : available;
+            // Both merchant scopes draw from the same remaining entitlement.
+            // Account-level reduction can include the merchant opening balance.
+            var scopeAvailable = value.BeneficiaryKind == "Merchant" || !value.OriginalSaleOperationId.HasValue ? available : 0m;
             var unvaluedException = 0m;
             return new ReturnEntitlementResponse(
                 value.Id, value.ReturnOperationId, value.OriginalSaleOperationId, value.MerchantId,
                 value.BeneficiaryKind, value.BuyerName, value.PaymentTrack, value.OriginalPaymentReference,
                 normalAmount, value.ExceptionAmount, value.ReservedAmount, value.SettledAmount,
                 available,
-                value.Status, value.Notes, value.CreatedAt,
+                PaymentReadState.EffectiveReturnEntitlementStatus(value), value.Notes, value.CreatedAt,
                 sourceAvailable, unvaluedException,
                 paymentState?.Status,
                 paymentState.HasValue ? Math.Max(0m, paymentState.Value.TotalAmount - paymentState.Value.AmountPaid) : null,
@@ -3177,9 +3332,122 @@ public static class PaymentsEndpoints
                     row.ReviewedBy.HasValue ? userNames.GetValueOrDefault(row.ReviewedBy.Value) : null, row.ReviewedAt, row.RejectionReason)).ToList(),
                 !hasUnambiguousAmount,
                 sourceSettled, accountSettled, sourceWaived, accountWaived,
-                approvedRefundsAwaitingPayout.GetValueOrDefault(value.Id));
+                approvedRefundsAwaitingPayout.GetValueOrDefault(value.Id),
+                PaymentReadState.RemainingSettlement(value, totalWaived));
         }).ToList();
         return Results.Ok(rows);
+    }
+
+    private static async Task<IResult> RecordFailedDeliveryGatewayRefundAsync(
+        Guid id,
+        FailedDeliveryGatewayRefundRequest request,
+        PaymentsDbContext paymentsDbContext,
+        PaymentIdempotencyService paymentIdempotencyService,
+        ICurrentUser currentUser,
+        IClock clock,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        await using var idempotency = await paymentIdempotencyService.StartAsync(
+            idempotencyKey, $"POST /api/v1/payments/return-entitlements/{id}/gateway-refunds", request, cancellationToken);
+        if (idempotency.Result is not null) return idempotency.Result;
+        if (!IsReturnEntitlementFinanceActor(currentUser))
+            return await PaymentIdempotencyService.AbortAsync(idempotency, Results.Forbid());
+
+        var refundReference = request.RefundReference?.Trim();
+        var validationErrors = new Dictionary<string, string[]>();
+        if (request.Amount <= 0m) validationErrors[nameof(request.Amount)] = ["Refund amount must be greater than zero."];
+        if (string.IsNullOrWhiteSpace(refundReference)) validationErrors[nameof(request.RefundReference)] = ["The provider refund reference is required."];
+        if (validationErrors.Count > 0)
+            return await PaymentIdempotencyService.AbortAsync(idempotency, Results.ValidationProblem(validationErrors));
+
+        ReturnEntitlement? entitlement = null;
+        IResult? failure = null;
+        var now = clock.EgyptNow;
+        var actorId = currentUser.UserId ?? Guid.Empty;
+        var settledStatus = "Held";
+        await SharedDbTransaction.ExecuteAsync(paymentsDbContext, async () =>
+        {
+            entitlement = await LoadReturnEntitlementForUpdateAsync(id, paymentsDbContext, cancellationToken);
+            if (entitlement is null) { failure = Results.NotFound(); return; }
+            if (entitlement.PaymentTrack != FailedDeliveryReturnFinanceRepairService.GatewayRefundReviewPaymentTrack ||
+                !entitlement.OriginalSaleOperationId.HasValue || string.IsNullOrWhiteSpace(entitlement.OriginalPaymentReference))
+            {
+                failure = Results.Conflict(new { code = "gateway-refund-review-required", detail = "This record is not a verified failed-delivery gateway refund review." });
+                return;
+            }
+            if (PaymentReadState.EffectiveReturnEntitlementStatus(entitlement) is "Cancelled" or "Settled" or "NoSettlementRequired")
+            {
+                failure = Results.Conflict(new { code = "gateway-refund-already-closed", detail = "This gateway refund review is already closed." });
+                return;
+            }
+            if (await paymentsDbContext.PaymentAuditEvents.AnyAsync(value =>
+                    value.Action == "FailedDeliveryGatewayRefundRecorded" && value.CorrelationId == refundReference,
+                    cancellationToken))
+            {
+                failure = Results.Conflict(new { code = "gateway-refund-reference-already-recorded", detail = "This provider refund reference is already recorded." });
+                return;
+            }
+
+            var activeWaivers = await paymentsDbContext.ReturnEntitlementWaivers.AsNoTracking()
+                .Where(value => value.ReturnEntitlementId == entitlement.Id && (value.Status == "Approved" || value.Status == "PendingReview"))
+                .SumAsync(value => (decimal?)value.Amount, cancellationToken) ?? 0m;
+            var available = Math.Max(0m,
+                entitlement.NormalAmount + entitlement.ExceptionAmount - entitlement.SettledAmount - entitlement.ReservedAmount - activeWaivers);
+            if (request.Amount > available)
+            {
+                failure = Results.Conflict(new { code = "gateway-refund-cap-exceeded", availableAmount = available });
+                return;
+            }
+
+            var previousStatus = entitlement.Status;
+            entitlement.SettledAmount += request.Amount;
+            entitlement.SourceSettledAmount += request.Amount;
+            settledStatus = entitlement.SettledAmount >= entitlement.NormalAmount + entitlement.ExceptionAmount ? "Settled" : "Held";
+            entitlement.Status = settledStatus;
+            entitlement.UpdatedBy = actorId;
+            entitlement.UpdatedAt = now;
+            var refundEventId = Guid.NewGuid();
+            paymentsDbContext.PaymentAuditEvents.Add(new PaymentAuditEvent
+            {
+                Id = refundEventId,
+                Action = "FailedDeliveryGatewayRefundRecorded",
+                PreviousStatus = previousStatus,
+                NewStatus = settledStatus,
+                MerchantId = entitlement.MerchantId,
+                OperationId = entitlement.OriginalSaleOperationId,
+                ActorId = actorId,
+                OccurredAt = now,
+                Amount = request.Amount,
+                PaymentMethod = "GatewayRefund",
+                Reason = request.Notes?.Trim(),
+                CorrelationId = refundReference,
+                IdempotencyKey = idempotencyKey?.Trim(),
+                DataJson = JsonSerializer.Serialize(new
+                {
+                    entitlementId = entitlement.Id,
+                    originalPaymentReference = entitlement.OriginalPaymentReference,
+                    refundReference,
+                    amount = request.Amount
+                })
+            });
+            if (settledStatus == "Settled" && entitlement.OriginalSaleOperationId is { } gatewaySaleId)
+            {
+                var saleLogId = await paymentsDbContext.MainPaymentLogs.AsNoTracking()
+                    .Where(value => value.OperationId == gatewaySaleId && !value.IsDeleted)
+                    .Select(value => (Guid?)value.Id)
+                    .FirstOrDefaultAsync(cancellationToken);
+                var saleLog = saleLogId.HasValue ? await LoadPaymentLogForUpdateAsync(saleLogId.Value, paymentsDbContext, cancellationToken) : null;
+                if (saleLog is not null)
+                    FailedDeliveryReturnFinanceRepairService.CloseLogAfterSettlement(paymentsDbContext, saleLog, entitlement, now, actorId);
+            }
+            await PersistenceBoundary.CommitAsync(paymentsDbContext, cancellationToken);
+        }, cancellationToken);
+
+        if (failure is not null) return await PaymentIdempotencyService.AbortAsync(idempotency, failure);
+        var response = new ReturnEntitlementSettlementResponse(
+            entitlement!.Id, settledStatus, entitlement.ReservedAmount, entitlement.SettledAmount, null, null, settledStatus);
+        return await paymentIdempotencyService.CompleteAsync(idempotency, response, StatusCodes.Status201Created, cancellationToken);
     }
 
     private static async Task<IResult> ReserveReturnEntitlementAsync(
@@ -3387,9 +3655,7 @@ public static class PaymentsEndpoints
     };
 
     private static bool IsLegacyReturnEntitlementAmbiguous(ReturnEntitlement entitlement) =>
-        (entitlement.SettledAmount > 0m && entitlement.SourceSettledAmount == 0m && entitlement.MerchantAccountSettledAmount == 0m && entitlement.OtherPaymentsSettledAmount == 0m) ||
-        entitlement.AccountLevelSettledAmount != entitlement.MerchantAccountSettledAmount + entitlement.OtherPaymentsSettledAmount ||
-        (entitlement.ReservedAmount > 0m && string.IsNullOrWhiteSpace(entitlement.ReservedScope));
+        PaymentReadState.IsLegacyReturnEntitlementAmbiguous(entitlement);
 
     private static async Task<decimal> GetReturnEntitlementScopeAvailableAsync(ReturnEntitlement entitlement, string scope,
         PaymentsDbContext paymentsDbContext, CancellationToken cancellationToken, Guid? excludingPendingWaiverId = null)
@@ -3487,7 +3753,7 @@ public static class PaymentsEndpoints
                     ? await paymentsDbContext.ReturnEntitlements.FromSqlInterpolated($"select * from payments.return_entitlements where id = {id} for update").SingleOrDefaultAsync(cancellationToken)
                     : await paymentsDbContext.ReturnEntitlements.SingleOrDefaultAsync(value => value.Id == id, cancellationToken);
                 if (entitlement is null) { failure = Results.NotFound(); return; }
-                if (entitlement.Status is "Settled" or "Cancelled")
+                if (PaymentReadState.EffectiveReturnEntitlementStatus(entitlement) is "Settled" or "Cancelled" or "NoSettlementRequired")
                 {
                     failure = Results.Conflict(new { code = "return-entitlement-not-available", detail = "This return entitlement already has an active settlement or is closed." });
                     return;
@@ -3509,6 +3775,11 @@ public static class PaymentsEndpoints
                     failure = Results.Conflict(new { code = "return-entitlement-scope-invalid", detail = "The selected settlement scope is not available for this return beneficiary/source." });
                     return;
                 }
+                // Preserve legacy SourceOperation payloads, but merchant money
+                // always posts to the shared account FIFO projection. The source
+                // sale remains in entitlement/audit references only.
+                if (entitlement.BeneficiaryKind == "Merchant" && entitlement.MerchantId.HasValue)
+                    settlementScope = "MerchantAccount";
                 var isGatewayRefundReview = string.Equals(entitlement.PaymentTrack, FailedDeliveryReturnFinanceRepairService.GatewayRefundReviewPaymentTrack, StringComparison.Ordinal);
                 if (isGatewayRefundReview)
                 {
@@ -3791,23 +4062,27 @@ public static class PaymentsEndpoints
             {
                 if (operation is not null)
                 {
+                    var isConfirmedMerchantReturn = operation.ClientId == request.MerchantId &&
+                        operation.Status == Confirmed && operation.OperationType == Return;
+                    var hasObligation = await paymentsDbContext.MerchantOperationObligations.AsNoTracking()
+                        .AnyAsync(value => value.OperationId == operation.Id, cancellationToken);
                     paymentLog = await paymentsDbContext.MainPaymentLogs
                         .Include(log => log.InstallmentSubLogs)
                         .FirstOrDefaultAsync(log => log.OperationId == operation.Id && log.MerchantId == request.MerchantId && !log.IsDeleted, cancellationToken);
-                    var isConfirmedMerchantReturn = operation.ClientId == request.MerchantId &&
-                        operation.Status == Confirmed && operation.OperationType == Return;
-                    if (paymentLog is null && !isConfirmedMerchantReturn)
+                    if (!hasObligation && !isConfirmedMerchantReturn && paymentLog is null)
                     {
-                        transactionResult = Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.OperationId)] = ["The linked order does not have a payment record yet."] });
+                        transactionResult = Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.OperationId)] = ["The linked order does not have a merchant obligation yet."] });
                         return;
                     }
-                    if (paymentLog is not null)
+                    // Model A: Merchant adjustments are account-level (PaymentLogId = null; OperationId is trace reference only).
+                    paymentLog = null;
+                    if (adjustmentType == BalanceReduction)
                     {
-                        paymentLog = await LoadPaymentLogForUpdateAsync(paymentLog.Id, paymentsDbContext, cancellationToken);
-                        var cap = await CalculateAdjustmentCapAsync(paymentsDbContext, paymentLog!, adjustmentType, null, cancellationToken);
-                        if (cap.HasValue && request.Amount > cap.Value)
+                        var snapshot = await merchantAccountService.GetSnapshotAsync(request.MerchantId, cancellationToken);
+                        var accountDue = snapshot?.AmountDue ?? 0m;
+                        if (request.Amount > accountDue)
                         {
-                            transactionResult = Results.Conflict(new { code = "payment-cap-exceeded", detail = $"Adjustment exceeds the remaining source cap ({cap.Value:0.####})." });
+                            transactionResult = Results.Conflict(new { code = "payment-cap-exceeded", detail = $"Adjustment exceeds the merchant's remaining amount owed ({accountDue:0.####})." });
                             return;
                         }
                     }
@@ -3864,11 +4139,13 @@ public static class PaymentsEndpoints
     private static async Task<IResult> ApproveFinancialAdjustmentAsync(
         Guid id,
         PaymentsDbContext paymentsDbContext,
+        FinanceDbContext financeDbContext,
         IdentityDbContext identityDbContext,
         SharedDbContext sharedDbContext,
         HttpContext httpContext,
         ICurrentUser currentUser,
         MerchantAccountService merchantAccountService,
+        FinanceLedgerService financeLedgerService,
         PaymentIdempotencyService paymentIdempotencyService,
         IClock clock,
         [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
@@ -3916,6 +4193,51 @@ public static class PaymentsEndpoints
                         return;
                     }
                 }
+                string? returnPayoutMethod = null;
+                if (returnEntitlement is not null && adjustment.AdjustmentType == CashRefund)
+                {
+                    var existingReservation = await paymentsDbContext.MerchantRefundReservations
+                        .AnyAsync(value => value.FinancialAdjustmentId == adjustment.Id, cancellationToken);
+                    if (existingReservation)
+                    {
+                        transactionResult = Results.Conflict(new { code = "return-refund-reservation-exists", detail = "This return refund already has an account reservation." });
+                        return;
+                    }
+                    returnPayoutMethod = NormalizeMovementMethod(adjustment.RefundPaymentMethod);
+                    if (returnPayoutMethod is null)
+                    {
+                        transactionResult = Results.ValidationProblem(new Dictionary<string, string[]>
+                        {
+                            [nameof(adjustment.RefundPaymentMethod)] = ["The return settlement is missing its payout method. Recreate the settlement with complete payout details."]
+                        });
+                        return;
+                    }
+                    var accountError = await ValidateReceivingAccountAsync(financeDbContext, adjustment.RefundFinanceAccountId, returnPayoutMethod, cancellationToken);
+                    if (accountError is not null)
+                    {
+                        transactionResult = Results.ValidationProblem(new Dictionary<string, string[]>
+                        {
+                            [nameof(adjustment.RefundFinanceAccountId)] = [accountError.Replace("collection form", "cash refund")]
+                        });
+                        return;
+                    }
+                    if (MerchantAccountService.RequiresTransactionReference(returnPayoutMethod) && string.IsNullOrWhiteSpace(adjustment.RefundTransactionReference))
+                    {
+                        transactionResult = Results.ValidationProblem(new Dictionary<string, string[]>
+                        {
+                            [nameof(adjustment.RefundTransactionReference)] = ["An electronic cash refund requires its transaction reference."]
+                        });
+                        return;
+                    }
+                    if (ValidateRefundTransferFee(returnPayoutMethod, adjustment.RefundTransferFeeAmount) is { } feeError)
+                    {
+                        transactionResult = Results.ValidationProblem(new Dictionary<string, string[]>
+                        {
+                            [nameof(adjustment.RefundTransferFeeAmount)] = [feeError]
+                        });
+                        return;
+                    }
+                }
                 MainPaymentLog? paymentLog = null;
                 if (adjustment.PaymentLogId is { } paymentLogId)
                 {
@@ -3925,7 +4247,7 @@ public static class PaymentsEndpoints
                         transactionResult = Results.ValidationProblem(new Dictionary<string, string[]> { ["paymentLog"] = ["The source payment log no longer exists."] });
                         return;
                     }
-                    var cap = await CalculateAdjustmentCapAsync(paymentsDbContext, paymentLog, adjustment.AdjustmentType, adjustment.Id, cancellationToken);
+                    var cap = await CalculateAdjustmentCapAsync(paymentsDbContext, merchantAccountService, paymentLog, adjustment.AdjustmentType, adjustment.Id, cancellationToken);
                     if (cap.HasValue && adjustment.Amount > cap.Value)
                     {
                         transactionResult = Results.Conflict(new { code = "payment-cap-exceeded", detail = $"Adjustment exceeds the remaining source cap ({cap.Value:0.####})." });
@@ -3944,6 +4266,7 @@ public static class PaymentsEndpoints
 
                 var now = clock.EgyptNow;
                 adjustment.Status = adjustment.AdjustmentType == CashRefund ? "Approved" : PaymentCompleted;
+                var approvalStatus = adjustment.Status;
                 adjustment.ReviewedBy = currentUser.UserId;
                 adjustment.ReviewedAt = now;
 
@@ -3970,18 +4293,10 @@ public static class PaymentsEndpoints
                     // credit and reserves it for this cash refund. The return
                     // entitlement, not unrelated prior credit, authorizes payout.
                     var account = await merchantAccountService.GetOrCreateForUpdateAsync(adjustment.MerchantId, currentUser.UserId ?? Guid.Empty, now, cancellationToken);
-                    var existingReservation = await paymentsDbContext.MerchantRefundReservations
-                        .AnyAsync(value => value.FinancialAdjustmentId == adjustment.Id, cancellationToken);
-                    if (existingReservation)
-                    {
-                        transactionResult = Results.Conflict(new { code = "return-refund-reservation-exists", detail = "This return refund already has an account reservation." });
-                        return;
-                    }
-
                     await merchantAccountService.PostCreditForSourceAsync(adjustment.MerchantId, adjustment.Id,
                         adjustment.OperationId, adjustment.Amount, "ReturnCredit", currentUser.UserId ?? Guid.Empty,
                         now, adjustment.Notes, cancellationToken);
-                    paymentsDbContext.MerchantRefundReservations.Add(new MerchantRefundReservation
+                    var reservation = new MerchantRefundReservation
                     {
                         Id = Guid.NewGuid(),
                         FinancialAdjustmentId = adjustment.Id,
@@ -3994,14 +4309,64 @@ public static class PaymentsEndpoints
                         ApprovedBy = currentUser.UserId,
                         ApprovedAt = now,
                         Notes = adjustment.Notes
-                    });
+                    };
+                    paymentsDbContext.MerchantRefundReservations.Add(reservation);
+
+                    // Return settlement requests already capture the payout
+                    // method, Finance account, reference, and fee. Approval is
+                    // therefore the final review step: post the payout and
+                    // close the reserved entitlement atomically with approval.
+                    var payout = new CashRecord
+                    {
+                        Id = Guid.NewGuid(),
+                        OperationId = adjustment.OperationId,
+                        MerchantId = adjustment.MerchantId,
+                        ReturnEntitlementId = returnEntitlement.Id,
+                        ReturnSettlementScope = adjustment.ReturnSettlementScope,
+                        PaymentType = CashRefund,
+                        SubType = returnPayoutMethod!,
+                        TransactionReference = returnPayoutMethod == "CashHandToHand"
+                            ? $"CASH-{Guid.NewGuid():N}"
+                            : adjustment.RefundTransactionReference!.Trim(),
+                        Amount = adjustment.Amount,
+                        TransferFeeAmount = adjustment.RefundTransferFeeAmount,
+                        Status = PaymentCompleted,
+                        PaymentDate = now,
+                        CreatedBy = currentUser.UserId ?? Guid.Empty,
+                        ConfirmedBy = currentUser.UserId,
+                        ConfirmedAt = now,
+                        Notes = adjustment.Notes,
+                        FinancialAdjustmentId = adjustment.Id,
+                        FinanceAccountId = adjustment.RefundFinanceAccountId
+                    };
+                    paymentsDbContext.CashRecords.Add(payout);
+                    await paymentsDbContext.SaveChangesAsync(cancellationToken);
+                    ApplyReturnEntitlementSettlement(returnEntitlement, adjustment.Amount, adjustment.ReturnSettlementScope, now, currentUser.UserId ?? Guid.Empty);
+                    await merchantAccountService.PostRefundPayoutAsync(adjustment.MerchantId, reservation.Id, payout.Id,
+                        adjustment.Amount, returnPayoutMethod!, payout.TransactionReference, currentUser.UserId ?? Guid.Empty,
+                        now, payout.Notes, cancellationToken);
+                    await financeLedgerService.PostMovementAsync("RefundPayout", payout.Id, "MerchantAccount", returnPayoutMethod!,
+                        payout.Amount, adjustment.RefundFinanceAccountId, payout.TransactionReference, "RefundPayout",
+                        FinanceLedgerService.Debit, currentUser.UserId ?? Guid.Empty, DateOnly.FromDateTime(now), idempotencyKey, cancellationToken);
+                    if (payout.TransferFeeAmount > 0m)
+                        await financeLedgerService.PostMovementAsync("RefundTransferFee", payout.Id, "CompanyCost", returnPayoutMethod!,
+                            payout.TransferFeeAmount.Value, adjustment.RefundFinanceAccountId, null, "TransferFee",
+                            FinanceLedgerService.Debit, currentUser.UserId ?? Guid.Empty, DateOnly.FromDateTime(now), idempotencyKey, cancellationToken);
+                    adjustment.Status = PaymentCompleted;
+                    adjustment.ReviewedAt = now;
+                    await AddPaymentAuditAsync(identityDbContext, currentUser, httpContext, "CashRefundPaidOut", adjustment.Id,
+                        new { adjustment.Id, payout.Amount, remaining = 0m, merchantLevel = adjustment.OperationId is null }, now, cancellationToken);
+                    AddPaymentWorkflowAudit(paymentsDbContext, "CashRefundPaidOut", "Approved", PaymentCompleted,
+                        adjustment.MerchantId, adjustment.OperationId, null, null, currentUser.UserId ?? Guid.Empty, now,
+                        payout.Amount, returnPayoutMethod, null, httpContext, idempotencyKey,
+                        new { AdjustmentId = adjustment.Id, PayoutId = payout.Id, remaining = 0m, merchantLevel = adjustment.OperationId is null });
                 }
 
                 await AddPaymentAuditAsync(identityDbContext, currentUser, httpContext, "FinancialAdjustmentApproved", paymentLog?.Id ?? adjustment.Id, new { adjustment.Id, adjustment.AdjustmentType, adjustment.Amount, adjustment.LineageKind }, now, cancellationToken);
-                AddPaymentWorkflowAudit(paymentsDbContext, "FinancialAdjustmentApproved", PendingApproval, adjustment.Status, adjustment.MerchantId, adjustment.OperationId, paymentLog?.Id, null, currentUser.UserId ?? Guid.Empty, now, adjustment.Amount, null, null, httpContext, idempotencyKey, new { adjustment.Id, adjustment.AdjustmentType, adjustment.LineageKind });
+                AddPaymentWorkflowAudit(paymentsDbContext, "FinancialAdjustmentApproved", PendingApproval, approvalStatus, adjustment.MerchantId, adjustment.OperationId, paymentLog?.Id, null, currentUser.UserId ?? Guid.Empty, now, adjustment.Amount, null, null, httpContext, idempotencyKey, new { adjustment.Id, adjustment.AdjustmentType, adjustment.LineageKind });
                 await PersistenceBoundary.CommitAsync(paymentsDbContext, cancellationToken);
                 await PersistenceBoundary.CommitAsync(identityDbContext, cancellationToken);
-            }, cancellationToken, identityDbContext, sharedDbContext);
+            }, cancellationToken, identityDbContext, sharedDbContext, financeDbContext);
 
             if (transactionResult is not null)
             {
@@ -4043,7 +4408,7 @@ public static class PaymentsEndpoints
     {
         await using var idempotency = await paymentIdempotencyService.StartAsync(idempotencyKey, $"POST /api/v1/payments/adjustments/{id}/payout", request, cancellationToken);
         if (idempotency.Result is not null) return idempotency.Result;
-        if (!IsAdjustmentPayoutActor(currentUser)) return Results.Forbid();
+        if (!IsAdjustmentPayoutActor(currentUser) && LenseeRoles.Normalize(currentUser.Role) != LenseeRoles.Accountant) return Results.Forbid();
         if (request.Amount <= 0m)
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Amount)] = ["Payout amount must be greater than zero."] });
@@ -4064,7 +4429,8 @@ public static class PaymentsEndpoints
                     transactionResult = Results.NotFound();
                     return;
                 }
-                if (adjustment.ReturnEntitlementId.HasValue && !IsReturnEntitlementFinanceActor(currentUser))
+                if ((!adjustment.ReturnEntitlementId.HasValue && !IsAdjustmentPayoutActor(currentUser)) ||
+                    (adjustment.ReturnEntitlementId.HasValue && !IsReturnEntitlementFinanceActor(currentUser)))
                 {
                     transactionResult = Results.Forbid();
                     return;
@@ -4353,6 +4719,7 @@ public static class PaymentsEndpoints
 
     private static async Task<decimal?> CalculateAdjustmentCapAsync(
         PaymentsDbContext paymentsDbContext,
+        MerchantAccountService merchantAccountService,
         MainPaymentLog paymentLog,
         string adjustmentType,
         Guid? excludingAdjustmentId,
@@ -4360,24 +4727,8 @@ public static class PaymentsEndpoints
     {
         if (string.Equals(adjustmentType, CashRefund, StringComparison.OrdinalIgnoreCase))
         {
-            // Merchant-account collections post to the receivable ledger and do
-            // not mutate MainPaymentLog.AmountPaid. Cap a source-linked refund by
-            // effective collection allocations to this operation's obligation.
             if (paymentLog.MerchantId.HasValue)
-            {
-                var obligationIds = await paymentsDbContext.MerchantOperationObligations.AsNoTracking()
-                    .Where(value => value.OperationId == paymentLog.OperationId)
-                    .Select(value => value.Id)
-                    .ToArrayAsync(cancellationToken);
-                var collectedForOperation = obligationIds.Length == 0 ? 0m : await paymentsDbContext.EffectiveCreditAllocations().AsNoTracking()
-                    .Where(value => obligationIds.Contains(value.ObligationId) && value.Entry.EntryType == "Collection")
-                    .SumAsync(value => (decimal?)value.Amount, cancellationToken) ?? 0m;
-                var alreadyRequested = await paymentsDbContext.FinancialAdjustments.AsNoTracking()
-                    .Where(value => value.PaymentLogId == paymentLog.Id && value.AdjustmentType == CashRefund && value.Status != Rejected &&
-                                    (!excludingAdjustmentId.HasValue || value.Id != excludingAdjustmentId.Value))
-                    .SumAsync(value => (decimal?)value.Amount, cancellationToken) ?? 0m;
-                return Math.Max(collectedForOperation - alreadyRequested, 0m);
-            }
+                return await CalculateUnlinkedCashRefundCapacityAsync(paymentsDbContext, merchantAccountService, paymentLog.MerchantId.Value, excludingAdjustmentId, cancellationToken);
             return await PaymentFinancialCapacity.CashRefundCapacityAsync(paymentsDbContext, paymentLog, excludingAdjustmentId, cancellationToken);
         }
 
@@ -4398,9 +4749,8 @@ public static class PaymentsEndpoints
         var snapshot = await merchantAccountService.GetSnapshotAsync(merchantId, cancellationToken);
         if (snapshot is null) return 0m;
         var pending = await paymentsDbContext.FinancialAdjustments.AsNoTracking()
-            .Where(value => value.MerchantId == merchantId && value.PaymentLogId == null &&
-                value.AdjustmentType == CashRefund &&
-                (value.Status == PendingApproval || value.Status == "Approved") &&
+            .Where(value => value.MerchantId == merchantId &&
+                value.AdjustmentType == CashRefund && value.Status == PendingApproval &&
                 (!excludingAdjustmentId.HasValue || value.Id != excludingAdjustmentId.Value))
             .Select(value => new { value.Id, value.Amount })
             .ToListAsync(cancellationToken);
@@ -4627,7 +4977,7 @@ public static class PaymentsEndpoints
         DateTime now,
         CancellationToken cancellationToken)
     {
-        if (!IsFinalizedSaleForPayments(operation))
+        if (!IsFinalizedSaleForPayments(operation) || operation.ClientId.HasValue)
         {
             return;
         }
@@ -4644,18 +4994,12 @@ public static class PaymentsEndpoints
             return;
         }
 
-        var assignedTo = operation.ClientId.HasValue
-            ? identityDbContext is null
-                ? null
-                : await SelectLeastLoadedAccountantAsync(identityDbContext, paymentsDbContext, cancellationToken)
-            : null;
-
         var paymentLog = new MainPaymentLog
         {
             Id = Guid.NewGuid(),
             OperationId = operation.Id,
-            MerchantId = operation.ClientId,
-            Scope = operation.ClientId.HasValue ? "MerchantAccount" : "OtherPayments",
+            MerchantId = null,
+            Scope = "OtherPayments",
             TotalAmount = total,
             // Operations records the intended method only. No real collection is
             // recorded until a user submits it from the Payments collection form.
@@ -4664,8 +5008,8 @@ public static class PaymentsEndpoints
             Status = PendingAccountant,
             InitializedBy = userId,
             InitializedAt = now,
-            AssignedTo = assignedTo,
-            AssignedAt = assignedTo.HasValue ? now : null,
+            AssignedTo = null,
+            AssignedAt = null,
             LastModifiedBy = userId,
             LastModifiedAt = now,
             Notes = "Created from completed sale. Record any actual collection in Payments for account selection and approval."
@@ -4696,10 +5040,17 @@ public static class PaymentsEndpoints
         }
 
         var adjustmentsExist = await paymentsDbContext.FinancialAdjustments
-            .AnyAsync(adjustment => adjustment.OperationId == operationId && adjustment.Status == PaymentCompleted, cancellationToken);
+            .AnyAsync(adjustment => adjustment.OperationId == operationId && adjustment.Status != Rejected, cancellationToken);
         if (adjustmentsExist)
         {
             return "This sale already has financial adjustments and cannot be revised from Operations.";
+        }
+
+        var collectionDraftsExist = await paymentsDbContext.MerchantAccountCollectionDrafts
+            .AnyAsync(draft => draft.SourceOperationId == operationId && draft.Status != Rejected, cancellationToken);
+        if (collectionDraftsExist)
+        {
+            return "This sale already has merchant collection drafts and cannot be revised from Operations.";
         }
 
         return null;
@@ -4809,7 +5160,7 @@ public static class PaymentsEndpoints
 
         return await operationsDbContext.OperationLogs
             .Where(operation => ids.Contains(operation.Id))
-            .Select(operation => new PaymentOperationContext(operation.Id, operation.OperationNumber, operation.OperationType, operation.ClientId, operation.ClientName, operation.FinancialClosureStatus))
+            .Select(operation => new PaymentOperationContext(operation.Id, operation.OperationNumber, operation.OperationType, operation.ClientId, operation.ClientName))
             .ToDictionaryAsync(operation => operation.OperationId, cancellationToken);
     }
 
@@ -4817,6 +5168,7 @@ public static class PaymentsEndpoints
         IReadOnlyList<MainPaymentLog> logs,
         IReadOnlyDictionary<Guid, PaymentOperationContext> operationLookup,
         PaymentsDbContext paymentsDbContext,
+        MerchantAccountService merchantAccountService,
         CancellationToken cancellationToken)
     {
         var merchantOperationIds = logs
@@ -4826,41 +5178,26 @@ public static class PaymentsEndpoints
             .ToArray();
         if (merchantOperationIds.Length == 0) return [];
 
-        var obligations = await paymentsDbContext.MerchantOperationObligations.AsNoTracking()
-            .Where(value => value.OperationId.HasValue && merchantOperationIds.Contains(value.OperationId.Value))
-            .ToListAsync(cancellationToken);
-        var obligationIds = obligations.Select(value => value.Id).ToArray();
-        if (obligationIds.Length == 0) return [];
-
-        var allocations = await paymentsDbContext.EffectiveCreditAllocations().AsNoTracking()
-            .Where(value => obligationIds.Contains(value.ObligationId) && value.Entry.CreditAmount > 0)
-            .GroupBy(value => value.ObligationId)
-            .Select(group => new
-            {
-                ObligationId = group.Key,
-                Settled = group.Sum(value => value.Amount),
-                Collected = group.Sum(value => value.Entry.EntryType == "Collection" ? value.Amount : 0m)
-            })
-            .ToDictionaryAsync(value => value.ObligationId, cancellationToken);
         var entries = await paymentsDbContext.MerchantAccountEntries.AsNoTracking()
             .Where(value => value.OperationId.HasValue && merchantOperationIds.Contains(value.OperationId.Value) && value.Status == "Posted")
             .Select(value => new { OperationId = value.OperationId!.Value, value.EntryType, value.DebitAmount, value.CreditAmount })
             .ToListAsync(cancellationToken);
-
-        return obligations
-            .Where(value => value.OperationId.HasValue)
-            .GroupBy(value => value.OperationId!.Value)
-            .ToDictionary(group => group.Key, group =>
-            {
-                var operationEntries = entries.Where(value => value.OperationId == group.Key).ToList();
-                var saleTotal = operationEntries.Where(value => value.EntryType == "SaleCharge").Sum(value => value.DebitAmount);
-                var charges = operationEntries.Where(value => value.EntryType is "AdditionalCharge" or "ExchangeSurcharge").Sum(value => value.DebitAmount);
-                var credits = operationEntries.Where(value => value.EntryType is "ReturnCredit" or "ExchangeCredit").Sum(value => value.CreditAmount);
-                var totalAmount = saleTotal > 0m ? Math.Max(saleTotal + charges - credits, 0m) : group.Sum(value => value.OriginalAmount);
-                var settled = group.Sum(value => allocations.GetValueOrDefault(value.Id)?.Settled ?? 0m);
-                var collected = group.Sum(value => allocations.GetValueOrDefault(value.Id)?.Collected ?? 0m);
-                return new MerchantPaymentProjection(totalAmount, collected, Math.Max(totalAmount - settled, 0m));
-            });
+        var merchantIds = logs.Select(log => log.MerchantId ?? operationLookup.GetValueOrDefault(log.OperationId)?.MerchantId)
+            .Where(value => value.HasValue).Select(value => value!.Value).Distinct().ToArray();
+        var projections = await merchantAccountService.GetSettlementProjectionsAsync(merchantIds, cancellationToken);
+        var result = new Dictionary<Guid, MerchantPaymentProjection>();
+        foreach (var log in logs)
+        {
+            var merchantId = log.MerchantId ?? operationLookup.GetValueOrDefault(log.OperationId)?.MerchantId;
+            if (!merchantId.HasValue || !projections.TryGetValue(merchantId.Value, out var projection)) continue;
+            var operationEntries = entries.Where(value => value.OperationId == log.OperationId).ToList();
+            var saleTotal = operationEntries.Where(value => value.EntryType == "SaleCharge").Sum(value => value.DebitAmount);
+            var charges = operationEntries.Where(value => value.EntryType is "AdditionalCharge" or "ExchangeSurcharge").Sum(value => value.DebitAmount);
+            var totalAmount = Math.Max(saleTotal + charges, 0m);
+            var remaining = projection.RemainingByOperation.GetValueOrDefault(log.OperationId);
+            result[log.OperationId] = new MerchantPaymentProjection(totalAmount, Math.Max(totalAmount - remaining, 0m), remaining);
+        }
+        return result;
     }
 
     private static PaymentLogListResponse ToListResponse(
@@ -4903,8 +5240,8 @@ public static class PaymentsEndpoints
             balance.AdditionalCharges,
             balance.BalanceReductions,
             balance.PendingCollections,
-            balance.CompletedRefunds,
-            operation?.FinancialClosureStatus ?? "Open");
+            balance.CompletedRefunds)
+        { Reference = log.Reference, RecordKind = "OtherPayment" };
     }
 
     private static PaymentLogDetailResponse ToDetailResponse(
@@ -4943,7 +5280,8 @@ public static class PaymentsEndpoints
                 OperationId = log.OperationId,
                 MerchantId = effectiveMerchantId,
                 OperationNumber = operationLookup.GetValueOrDefault(log.OperationId)?.OperationNumber,
-                Reference = $"SUB-{sub.Id:N}"[..12].ToUpperInvariant()
+                Reference = sub.Reference,
+                TransactionReference = PaymentReferenceService.FormatExternalTransactionReference(sub.PaymentMethod ?? log.PaymentMethod, sub.TransactionReference)
             }).ToList(),
             cashRecords.OrderByDescending(record => record.PaymentDate).Select(record => ToCashResponse(record, userLookup, record.MerchantId ?? effectiveMerchantId, record.OperationId.HasValue ? operationLookup.GetValueOrDefault(record.OperationId.Value)?.OperationNumber : null)).ToList(),
             adjustments.OrderByDescending(adjustment => adjustment.CreatedAt).Select(adjustment => ToAdjustmentResponse(adjustment, userLookup)).ToList(),
@@ -4952,11 +5290,11 @@ public static class PaymentsEndpoints
     }
 
     private static CashRecordResponse ToCashResponse(CashRecord record, IReadOnlyDictionary<Guid, User> userLookup, Guid? merchantId = null, string? operationNumber = null) =>
-        new(record.Id, record.OperationId, record.PaymentType, record.SubType, record.TransactionReference, record.Amount, record.Status, record.PaymentDate, record.CreatedBy, GetUserDisplayName(record.CreatedBy, userLookup), record.ConfirmedBy, record.ConfirmedAt, record.Notes)
+        new(record.Id, record.OperationId, record.PaymentType, record.SubType, PaymentReferenceService.FormatExternalTransactionReference(record.SubType, record.TransactionReference), record.Amount, record.Status, record.PaymentDate, record.CreatedBy, GetUserDisplayName(record.CreatedBy, userLookup), record.ConfirmedBy, record.ConfirmedAt, record.Notes)
         {
             MerchantId = merchantId,
             OperationNumber = operationNumber,
-            Reference = $"CASH-{record.Id:N}"[..13].ToUpperInvariant(),
+            Reference = record.Reference,
             FinanceAccountId = record.FinanceAccountId,
             ReturnEntitlementId = record.ReturnEntitlementId
         };
@@ -5061,7 +5399,11 @@ public static class PaymentsEndpoints
     }
 
     private static FinancialAdjustmentResponse ToAdjustmentResponse(FinancialAdjustment adjustment, IReadOnlyDictionary<Guid, User> userLookup, string? operationNumber = null) =>
-        new(adjustment.Id, adjustment.MerchantId, adjustment.OperationId, adjustment.AdjustmentType, adjustment.Amount, adjustment.Status, adjustment.Notes, adjustment.CreatedBy, GetUserDisplayName(adjustment.CreatedBy, userLookup), adjustment.CreatedAt, operationNumber, adjustment.ReviewedBy, GetUserDisplayName(adjustment.ReviewedBy, userLookup), adjustment.ReviewedAt, adjustment.RejectionReason, adjustment.ReturnEntitlementId);
+        new(adjustment.Id, adjustment.MerchantId, adjustment.OperationId, adjustment.AdjustmentType, adjustment.Amount, adjustment.Status, adjustment.Notes, adjustment.CreatedBy, GetUserDisplayName(adjustment.CreatedBy, userLookup), adjustment.CreatedAt, operationNumber, adjustment.ReviewedBy, GetUserDisplayName(adjustment.ReviewedBy, userLookup), adjustment.ReviewedAt, adjustment.RejectionReason, adjustment.ReturnEntitlementId)
+        {
+            Reference = adjustment.Reference,
+            RefundTransactionReference = PaymentReferenceService.FormatExternalTransactionReference(adjustment.RefundPaymentMethod, adjustment.RefundTransactionReference)
+        };
 
     private static IReadOnlyList<PaymentStageResponse> BuildPaymentStages(
         MainPaymentLog log,
@@ -5195,10 +5537,15 @@ public static class PaymentsEndpoints
                 log.Status,
                 log.InitializedAt,
                 GetUserDisplayName(log.InitializedBy, userLookup),
-                log.Notes));
+                log.Notes)
+            {
+                Reference = log.Reference,
+                PaymentLogId = log.Id
+            });
 
             foreach (var subLog in log.InstallmentSubLogs)
             {
+                var subExternalRef = PaymentReferenceService.FormatExternalTransactionReference(subLog.PaymentMethod ?? log.PaymentMethod, subLog.TransactionReference);
                 rows.Add(new PaymentHistoryResponse(
                     subLog.Id,
                     "InstallmentDrafted",
@@ -5213,7 +5560,12 @@ public static class PaymentsEndpoints
                     subLog.SubLogStatus,
                     subLog.DraftedAt,
                     GetUserDisplayName(subLog.DraftedBy, userLookup),
-                    subLog.Notes));
+                    subLog.Notes)
+                {
+                    Reference = subLog.Reference,
+                    TransactionReference = subExternalRef,
+                    PaymentLogId = log.Id
+                });
 
                 if (subLog.ConfirmedAt.HasValue)
                 {
@@ -5231,7 +5583,12 @@ public static class PaymentsEndpoints
                         subLog.SubLogStatus,
                         subLog.ConfirmedAt.Value,
                         GetUserDisplayName(subLog.ConfirmedBy, userLookup),
-                        subLog.RejectionReason ?? subLog.Notes));
+                        subLog.RejectionReason ?? subLog.Notes)
+                    {
+                        Reference = subLog.Reference,
+                        TransactionReference = subExternalRef,
+                        PaymentLogId = log.Id
+                    });
                 }
             }
 
@@ -5252,7 +5609,11 @@ public static class PaymentsEndpoints
                     log.Status,
                     log.LastModifiedAt,
                     GetUserDisplayName(log.LastModifiedBy, userLookup),
-                    log.Notes));
+                    log.Notes)
+                {
+                    Reference = log.Reference,
+                    PaymentLogId = log.Id
+                });
             }
         }
 
@@ -5284,7 +5645,11 @@ public static class PaymentsEndpoints
                 record.Status,
                 record.PaymentDate,
                 GetUserDisplayName(record.CreatedBy, userLookup),
-                record.Notes));
+                record.Notes)
+            {
+                Reference = record.Reference,
+                TransactionReference = PaymentReferenceService.FormatExternalTransactionReference(record.SubType, record.TransactionReference)
+            });
         }
 
         return rows;
@@ -5318,7 +5683,12 @@ public static class PaymentsEndpoints
                 adjustment.Status,
                 adjustment.CreatedAt,
                 GetUserDisplayName(adjustment.CreatedBy, userLookup),
-                adjustment.Notes));
+                adjustment.Notes)
+            {
+                Reference = adjustment.Reference,
+                TransactionReference = PaymentReferenceService.FormatExternalTransactionReference(adjustment.RefundPaymentMethod, adjustment.RefundTransactionReference),
+                PaymentLogId = adjustment.PaymentLogId
+            });
         }
 
         return rows;
@@ -5587,11 +5957,11 @@ public static class PaymentsEndpoints
         IReadOnlyDictionary<Guid, User>? users = null) =>
         new(
             draft.Id,
-            $"COL-{draft.Id:N}"[..16].ToUpperInvariant(),
+            draft.Reference,
             draft.Account.MerchantId,
             draft.Amount,
             draft.PaymentMethod,
-            draft.TransactionReference,
+            PaymentReferenceService.FormatExternalTransactionReference(draft.PaymentMethod, draft.TransactionReference),
             draft.Status,
             draft.DraftedBy,
             draft.DraftedAt,
@@ -5691,6 +6061,7 @@ public sealed record ReturnEntitlementWaiverDecisionRequest(string? Reason);
 public sealed record ReturnEntitlementWaiverResponse(Guid Id, string Scope, decimal Amount, string Reason, string Status, Guid RequestedById, string? RequestedByName, DateTime RequestedAt, Guid? ReviewedById, string? ReviewedByName, DateTime? ReviewedAt, string? RejectionReason);
 public sealed record ReturnEntitlementSettlementRequest(decimal Amount, string? SettlementMethod, string? Notes, Guid? FinanceAccountId = null, string? TransactionReference = null, string? SettlementScope = null, decimal? TransferFeeAmount = null, string? RefundPaymentMethod = null);
 public sealed record ReturnEntitlementSettlementResponse(Guid ReturnEntitlementId, string EntitlementStatus, decimal ReservedAmount, decimal SettledAmount, Guid? FinancialAdjustmentId, Guid? CashRecordId, string SettlementStatus);
+public sealed record FailedDeliveryGatewayRefundRequest(decimal Amount, string? RefundReference, string? Notes = null);
 
 public sealed record ReturnEntitlementResponse(
     Guid Id, Guid ReturnOperationId, Guid? OriginalSaleOperationId, Guid? MerchantId,
@@ -5706,7 +6077,8 @@ public sealed record ReturnEntitlementResponse(
     string? ReservedScope = null, IReadOnlyList<ReturnEntitlementWaiverResponse>? Waivers = null, bool RequiresFinanceReview = false,
     decimal SourceSettledAmount = 0m, decimal ValuationSettledAmount = 0m,
     decimal SourceWaivedAmount = 0m, decimal ValuationWaivedAmount = 0m,
-    decimal ApprovedRefundAwaitingPayoutAmount = 0m);
+    decimal ApprovedRefundAwaitingPayoutAmount = 0m,
+    decimal? RemainingSettlementAmount = null);
 
 public sealed record PaymentOperationResolutionResponse(
     Guid OperationId,
@@ -5726,8 +6098,10 @@ public sealed record PaymentOperationResolutionResponse(
 
 public sealed record CashRefundPayoutRequest(decimal Amount, string? Notes, string? PaymentMethod = null, string? TransactionReference = null, Guid? FinanceAccountId = null, decimal? TransferFeeAmount = null);
 
-public sealed record PaymentLogListResponse(Guid Id, Guid OperationId, Guid? MerchantId, string? OperationNumber, string? OperationType, string? BuyerName, decimal TotalAmount, decimal AmountPaid, decimal RemainingAmount, string PaymentMethod, string Status, Guid? AssignedTo, DateTime LastModifiedAt, string? InitializedByName, string? AssignedToName, string? LastModifiedByName, decimal RefundDue, decimal AdjustedAmount, decimal AdditionalCharges, decimal BalanceReductions, decimal PendingCollections, decimal CompletedRefunds, string FinancialClosureStatus = "Open")
+public sealed record PaymentLogListResponse(Guid Id, Guid OperationId, Guid? MerchantId, string? OperationNumber, string? OperationType, string? BuyerName, decimal TotalAmount, decimal AmountPaid, decimal RemainingAmount, string PaymentMethod, string Status, Guid? AssignedTo, DateTime LastModifiedAt, string? InitializedByName, string? AssignedToName, string? LastModifiedByName, decimal RefundDue, decimal AdjustedAmount, decimal AdditionalCharges, decimal BalanceReductions, decimal PendingCollections, decimal CompletedRefunds)
 {
+    public string Reference { get; init; } = "";
+    public string RecordKind { get; init; } = "OtherPayment";
     public string Scope => MerchantId.HasValue ? "MerchantAccount" : "OtherPayments";
 }
 
@@ -5740,6 +6114,7 @@ public sealed record PaymentSubLogResponse(Guid Id, decimal Amount, string? Paym
     public Guid? MerchantId { get; init; }
     public string? OperationNumber { get; init; }
     public string? Reference { get; init; }
+    public string? TransactionReference { get; init; }
     public string MovementMethod => PaymentMethod ?? "";
     public IReadOnlyList<string> PermittedActions => Status switch
     {
@@ -5765,10 +6140,17 @@ public sealed record CashRecordResponse(Guid Id, Guid? OperationId, string Payme
     };
 }
 
-public sealed record FinancialAdjustmentResponse(Guid Id, Guid MerchantId, Guid? OperationId, string AdjustmentType, decimal Amount, string Status, string? Notes, Guid CreatedBy, string? CreatedByName, DateTime CreatedAt, string? OperationNumber = null, Guid? ReviewedBy = null, string? ReviewedByName = null, DateTime? ReviewedAt = null, string? RejectionReason = null, Guid? ReturnEntitlementId = null);
+public sealed record FinancialAdjustmentResponse(Guid Id, Guid MerchantId, Guid? OperationId, string AdjustmentType, decimal Amount, string Status, string? Notes, Guid CreatedBy, string? CreatedByName, DateTime CreatedAt, string? OperationNumber = null, Guid? ReviewedBy = null, string? ReviewedByName = null, DateTime? ReviewedAt = null, string? RejectionReason = null, Guid? ReturnEntitlementId = null)
+{
+    public string Reference { get; init; } = "";
+    public string? RefundTransactionReference { get; init; }
+}
 
 public sealed record PaymentHistoryResponse(Guid Id, string RecordType, Guid? OperationId, string? OperationNumber, string? OperationType, Guid? MerchantId, string? MerchantName, string? BuyerName, string? PaymentMethod, decimal Amount, string Status, DateTime HappenedAt, string? ActorName, string? Notes)
 {
+    public string Reference { get; init; } = "";
+    public string? TransactionReference { get; init; }
+    public Guid? PaymentLogId { get; init; }
     public string Scope => MerchantId.HasValue ? "MerchantAccount" : "OtherPayments";
 }
 
@@ -5787,7 +6169,7 @@ public sealed record MerchantAccountStatementResponse(
     DateTime PostedAt,
     Guid PostedBy);
 
-internal sealed record PaymentOperationContext(Guid OperationId, string OperationNumber, string OperationType, Guid? MerchantId, string? BuyerName, string FinancialClosureStatus);
+internal sealed record PaymentOperationContext(Guid OperationId, string OperationNumber, string OperationType, Guid? MerchantId, string? BuyerName);
 internal sealed record MerchantPaymentProjection(decimal TotalAmount, decimal CollectedAmount, decimal RemainingAmount);
 
 public sealed record MerchantCollectionRequest(decimal Amount, string? PaymentMethod, string? TransactionReference, IReadOnlyList<MerchantAllocationInput>? Allocations, string? Notes, bool SubmitForReview = true, Guid? SourceOperationId = null, Guid? FinanceAccountId = null);
@@ -5804,7 +6186,13 @@ public sealed record MerchantAccountCollectionDraftResponse(Guid Id, string Refe
         _ => []
     };
 }
-public sealed record PaymentAuditEventResponse(Guid Id, string Action, string? PreviousStatus, string? NewStatus, Guid? MerchantId, Guid? OperationId, Guid? PaymentLogId, Guid? CollectionDraftId, Guid ActorId, DateTime OccurredAt, decimal? Amount, string? PaymentMethod, string? Reason, string? CorrelationId, string? IdempotencyKey, string? DataJson, string? MerchantName = null, string? OperationNumber = null, string? BuyerName = null, string? ActorName = null, string? ActorRole = null, string? TransactionReference = null, string? Scope = null);
+public sealed record PaymentAuditEventResponse(Guid Id, string Action, string? PreviousStatus, string? NewStatus, Guid? MerchantId, Guid? OperationId, Guid? PaymentLogId, Guid? CollectionDraftId, Guid ActorId, DateTime OccurredAt, decimal? Amount, string? PaymentMethod, string? Reason, string? CorrelationId, string? IdempotencyKey, string? DataJson, string? MerchantName = null, string? OperationNumber = null, string? BuyerName = null, string? ActorName = null, string? ActorRole = null, string? TransactionReference = null, string? Scope = null, string? PaymentReference = null, string? CollectionReference = null);
+public sealed record PaymentHistoryRecordResponse(string RecordType, string? RecordReference, string? LatestStatus, decimal? Amount, string? PaymentMethod, DateTime LastActivityAt, string? MerchantName, string? OperationNumber, string? BuyerName, IReadOnlyList<PaymentHistoryEventResponse> Events)
+{
+    public decimal? MerchantFifoRemaining { get; init; }
+    public string? RecordedWorkflowStatus { get; init; }
+}
+public sealed record PaymentHistoryEventResponse(string Action, string? PreviousStatus, string? NewStatus, DateTime OccurredAt, decimal? Amount, string? PaymentMethod, string? Reason, string? ActorName, string? ActorRole, string? MerchantName, string? OperationNumber, string? BuyerName, string? Scope, string? DataJson);
 internal sealed record PaymentAuditOperationContext(Guid Id, string OperationNumber, string? BuyerName);
 internal sealed record PaymentAuditActorContext(Guid Id, string Name, string Role);
 public sealed record MerchantRefundRequest(decimal Amount, string? Notes);
@@ -5812,13 +6200,9 @@ public sealed record MerchantRefundPayoutRequest(decimal Amount, string? Payment
 public sealed record MerchantAccountListResponse(Guid MerchantId, string BusinessName, decimal AmountDue, decimal CreditAvailable, decimal ReservedRefunds, decimal ConfirmedCollections, decimal NetCollected, DateTime OpenedAt, MerchantAccountClassification Classification);
 public sealed record MerchantAccountDetailResponse(Guid MerchantId, string BusinessName, MerchantAccountSnapshot Balance, MerchantAccountFinancialBreakdown? Breakdown, decimal NetCollected, MerchantAccountClassification Classification, MerchantOpeningBalanceSummary? OpeningBalance = null, MerchantAccountProfileResponse? Profile = null);
 public sealed record MerchantAccountProfileResponse(string ContactPersonName, IReadOnlyList<string> PhoneNumbers, string? Email, string? Address, string BusinessType, string Status);
-public sealed record OpeningBalanceRequest(decimal Amount, DateOnly AsOfDate, string Description, bool SubmitForReview = true);
+public sealed record OpeningBalanceRequest(decimal Amount, DateOnly AsOfDate, string? Description, bool SubmitForReview = true);
 public sealed record OpeningBalanceCorrectionRequest(decimal Amount, DateOnly AsOfDate, string Description);
 public sealed record OpeningBalanceResponse(Guid Id, Guid MerchantId, decimal Amount, DateOnly AsOfDate, string Description, string Status, Guid CreatedBy, DateTime CreatedAt, Guid? ReviewedBy, DateTime? ReviewedAt, Guid? PostedEntryId, string? CorrelationId, Guid? ReversesChargeId = null, Guid? ReplacedByChargeId = null, string? ReviewReason = null);
-public sealed record MerchantStatementDisplayRow(Guid Id, long Sequence, DateTime PostedAt, string EntryType, string EventLabel, Guid? OperationId, Guid? PaymentId, string SourceReference, decimal DebitAmount, decimal CreditAmount, decimal RunningBalance, string? PaymentMethod, string MethodLabel, string? TransactionReference, string Status, string? Notes, string ActorName);
+public sealed record MerchantStatementDisplayRow(Guid Id, long Sequence, DateTime PostedAt, string EntryType, string EventLabel, Guid? OperationId, Guid? PaymentId, string SourceReference, decimal DebitAmount, decimal CreditAmount, decimal RunningBalance, string? PaymentMethod, string MethodLabel, string? TransactionReference, string Status, string? Notes, string ActorName, string? PaymentReference = null);
 public sealed record MerchantOrderLineResponse(string ProductName, string SkuCode, int Quantity);
-public sealed record MerchantOrderResponse(Guid OperationId, string OperationNumber, string OperationType, string Status, DateTime Date, IReadOnlyList<MerchantOrderLineResponse> Lines, decimal SaleTotal, decimal CollectionsAllocated, decimal AcceptedReturns, decimal AdditionalCharges, decimal AmountReductions, decimal Refunds, decimal Remaining, string FinancialClosureStatus = "Open");
-public sealed record FinancialClosureProposalRequest(Guid[] OperationIds, string? Notes, string? IdempotencyKey);
-public sealed record FinancialClosureReviewRequest(Guid[]? ApprovedOperationIds, string? RejectionReason, string? ReviewReason);
-public sealed record FinancialClosureProposalResponse(Guid Id, Guid AccountId, string Status, Guid SubmittedBy, DateTime SubmittedAt, Guid? ReviewedBy, DateTime? ReviewedAt, string? ReviewReason, string? Notes, IReadOnlyList<FinancialClosureItemResponse> Items);
-public sealed record FinancialClosureItemResponse(Guid Id, Guid OperationId, string OperationNumber, decimal SettlementAmount, decimal RemainingAmount, string Decision, string? RejectionReason, Guid? DecidedBy, DateTime? DecidedAt);
+public sealed record MerchantOrderResponse(Guid OperationId, string OperationNumber, string OperationType, string Status, DateTime Date, IReadOnlyList<MerchantOrderLineResponse> Lines, decimal SaleTotal, decimal CollectionsAllocated, decimal AcceptedReturns, decimal AdditionalCharges, decimal AmountReductions, decimal Refunds, decimal Remaining);

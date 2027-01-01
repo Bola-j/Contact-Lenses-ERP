@@ -4,8 +4,10 @@ using Lensee.Modules.Inventory.Data;
 using Lensee.Modules.Notifications.Data;
 using Lensee.Modules.Operations.Data;
 using Lensee.SharedKernel.Abstractions;
+using Lensee.SharedKernel.Data;
 using Lensee.SharedKernel.Security;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Lensee.Host.Infrastructure;
 
@@ -15,11 +17,13 @@ public sealed class TargetReplenishmentService
     private readonly InventoryDbContext _inventory;
     private readonly CatalogDbContext _catalog;
     private readonly NotificationsDbContext _notifications;
+    private readonly SharedDbContext _shared;
     private readonly IClock _clock;
+    private readonly ILogger<TargetReplenishmentService> _logger;
 
-    public TargetReplenishmentService(OperationsDbContext operations, InventoryDbContext inventory, CatalogDbContext catalog, NotificationsDbContext notifications, IClock clock)
+    public TargetReplenishmentService(OperationsDbContext operations, InventoryDbContext inventory, CatalogDbContext catalog, NotificationsDbContext notifications, SharedDbContext shared, IClock clock, ILogger<TargetReplenishmentService> logger)
     {
-        _operations = operations; _inventory = inventory; _catalog = catalog; _notifications = notifications; _clock = clock;
+        _operations = operations; _inventory = inventory; _catalog = catalog; _notifications = notifications; _shared = shared; _clock = clock; _logger = logger;
     }
 
     public async Task<TargetReplenishmentRunResult> RunAsync(string trigger, Guid? locationId, Guid? skuId, CancellationToken cancellationToken)
@@ -45,6 +49,12 @@ public sealed class TargetReplenishmentService
                 // retaining a pooled-session lock when an exception interrupts the run.
                 await _operations.Database.ExecuteSqlInterpolatedAsync($"select pg_advisory_xact_lock(hashtextextended({key}, 0))", cancellationToken);
             }
+            if (trigger.Equals("Scheduled", StringComparison.OrdinalIgnoreCase) &&
+                !await ReplenishmentScheduleSettings.IsEnabledAsync(_shared, cancellationToken))
+            {
+                return;
+            }
+
             if (!trigger.Equals("Manual", StringComparison.OrdinalIgnoreCase) && await _operations.ReplenishmentRuns.AnyAsync(value => value.RunKey == key, cancellationToken))
             {
                 result = new TargetReplenishmentRunResult(0, 0, true);
@@ -116,7 +126,13 @@ public sealed class TargetReplenishmentService
                 var operation = new OperationLog { Id = Guid.NewGuid(), OperationNumber = $"OP-{now:yyyyMMddHHmmss}-{RandomNumberGenerator.GetInt32(100, 1000)}", OperationType = "WarehouseTransfer", Status = "Draft", SourceLocationId = main.Id, DestinationLocationId = destination.Id, Notes = "Target-stock replenishment", CreatedBy = Guid.Empty, CreatedActorName = "System - Target replenishment", CreatedAt = now, AutomationType = "TargetReplenishment" };
                 foreach (var line in lines)
                 {
-                    var sku = await _catalog.Skus.Include(value => value.Product).FirstAsync(value => value.Id == line.SkuId, cancellationToken);
+                    var sku = await _catalog.Skus.Include(value => value.Product).FirstOrDefaultAsync(value => value.Id == line.SkuId, cancellationToken);
+                    if (sku?.Product is null)
+                    {
+                        uncovered += line.Quantity;
+                        _logger.LogWarning("Replenishment skipped {Quantity} packs for missing catalog SKU {SkuId} at {LocationId}.", line.Quantity, line.SkuId, destination.Id);
+                        continue;
+                    }
                     operation.OperationLines.Add(new OperationLine
                     {
                         Id = Guid.NewGuid(),
@@ -124,6 +140,12 @@ public sealed class TargetReplenishmentService
                         SkuId = line.SkuId,
                         ProductNameSnapshot = sku.Product.Name,
                         SkuCodeSnapshot = sku.SkuCode,
+                        ProductIdSnapshot = sku.ProductId,
+                        ProductTypeSnapshot = sku.Product.ProductType,
+                        ColorNameSnapshot = sku.ColorName,
+                        PowerSignSnapshot = sku.PowerSign,
+                        PowerValueSnapshot = sku.PowerValue,
+                        SizeSnapshot = sku.Size,
                         Section = "Standard",
                         Quantity = line.Quantity,
                         EntryMode = "Packs",
@@ -136,6 +158,7 @@ public sealed class TargetReplenishmentService
                         LineNotes = "Target-stock replenishment"
                     });
                 }
+                if (operation.OperationLines.Count == 0) continue;
                 _operations.OperationLogs.Add(operation);
                 var version = new OperationVersion { Id = Guid.NewGuid(), OperationId = operation.Id, VersionNumber = 1, SnapshotData = "{}", Reason = "Draft replenishment created", EditedBy = Guid.Empty, EditedActorName = "System - Target replenishment", EditedAt = now };
                 operation.OperationVersions.Add(version);
@@ -145,7 +168,7 @@ public sealed class TargetReplenishmentService
                 foreach (var role in new[] { LenseeRoles.Admin, LenseeRoles.ERPAdmin, LenseeRoles.WarehouseClerk })
                 {
                     var id = Guid.NewGuid();
-                    _notifications.NotificationLogs.Add(new NotificationLog { Id = id, AlertType = "Replenishment", Message = $"Replenishment {operation.OperationNumber} was created as a Draft. Review and confirm the warehouse transfer.", ReferenceId = operation.Id, ReferenceType = "Operation", ReferenceCode = operation.OperationNumber, TargetRole = role, Channel = "InApp", CreatedAt = now, NotificationNumber = $"NOT-{id:N}".ToUpperInvariant() });
+                    _notifications.NotificationLogs.Add(new NotificationLog { Id = id, AlertType = "Replenishment", Message = $"Replenishment {operation.OperationNumber} was created as a Draft. Review and confirm the warehouse transfer.", ReferenceId = operation.Id, ReferenceType = "Operation", ReferenceCode = operation.OperationNumber, TargetRole = role, Channel = "InApp", CreatedAt = now });
                 }
             }
             _operations.ReplenishmentRuns.Add(new ReplenishmentRun { Id = Guid.NewGuid(), RunKey = key, CairoDate = cairoDate, Trigger = trigger, Status = "Completed", StartedAt = now, CompletedAt = now, CreatedOperations = created, UncoveredQuantity = uncovered });

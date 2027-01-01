@@ -81,7 +81,8 @@ public sealed class OperationalAlertScheduler
     private readonly PaymentsDbContext _payments;
     private readonly NotificationsDbContext _notifications;
     private readonly OperationsDbContext _operations;
-    public OperationalAlertScheduler(IClock clock, PaymentsDbContext payments, NotificationsDbContext notifications, OperationsDbContext operations) { _clock = clock; _payments = payments; _notifications = notifications; _operations = operations; }
+    private readonly MerchantAccountService _merchantAccounts;
+    public OperationalAlertScheduler(IClock clock, PaymentsDbContext payments, NotificationsDbContext notifications, OperationsDbContext operations, MerchantAccountService merchantAccounts) { _clock = clock; _payments = payments; _notifications = notifications; _operations = operations; _merchantAccounts = merchantAccounts; }
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         var now = _clock.EgyptNow;
@@ -96,7 +97,7 @@ public sealed class OperationalAlertScheduler
                 var context = System.Text.Json.JsonSerializer.Serialize(new { operation.Status, transition });
                 if (await _notifications.NotificationLogs.AnyAsync(value => value.AlertType == "UnresolvedReserves" && value.ReferenceId == operation.Id && value.TargetRole == role && value.ReferenceContextJson == context, cancellationToken)) continue;
                 var id = Guid.NewGuid();
-                _notifications.NotificationLogs.Add(new NotificationLog { Id = id, AlertType = "UnresolvedReserves", Message = $"{operation.OperationNumber} remains {operation.Status} for {(int)(now - transition).TotalHours} hour(s). Review and progress the operation.", ReferenceId = operation.Id, ReferenceType = "Operation", ReferenceCode = operation.OperationNumber, TargetRole = role, Channel = "InApp", CreatedAt = now, ReferenceContextJson = context, NotificationNumber = $"NOT-{id:N}".ToUpperInvariant() });
+                _notifications.NotificationLogs.Add(new NotificationLog { Id = id, AlertType = "UnresolvedReserves", Message = $"{operation.OperationNumber} remains {operation.Status} for {(int)(now - transition).TotalHours} hour(s). Review and progress the operation.", ReferenceId = operation.Id, ReferenceType = "Operation", ReferenceCode = operation.OperationNumber, TargetRole = role, Channel = "InApp", CreatedAt = now, ReferenceContextJson = context });
             }
         }
         await _notifications.SaveChangesAsync(cancellationToken);
@@ -104,7 +105,7 @@ public sealed class OperationalAlertScheduler
         var weekKey = $"OPENPAY-{DateOnly.FromDateTime(now):yyyyMMdd}";
         var logs = await _payments.MainPaymentLogs
             .Include(value => value.InstallmentSubLogs)
-            .Where(value => !value.IsDeleted && value.Status != "Completed" && value.Status != "Cancelled" && value.Status != "Rejected")
+            .Where(value => !value.IsDeleted && value.MerchantId == null && value.Status != "Completed" && value.Status != "Cancelled" && value.Status != "Rejected")
             .ToListAsync(cancellationToken);
         var operationIds = logs.Select(value => value.OperationId).ToArray();
         var logIds = logs.Select(value => value.Id).ToArray();
@@ -115,13 +116,25 @@ public sealed class OperationalAlertScheduler
             .GroupBy(value => value.PaymentLogId!.Value)
             .ToDictionary(group => group.Key, group => (IReadOnlyList<FinancialAdjustment>)group.ToList());
         var balances = logs.Select(log => PaymentBalanceCalculator.Calculate(log, adjustmentsByLog.GetValueOrDefault(log.Id, []), cashByOperation.GetValueOrDefault(log.OperationId, []))).ToList();
+        var merchantIds = await _payments.MerchantReceivableAccounts.AsNoTracking()
+            .Select(value => value.MerchantId)
+            .Distinct()
+            .ToArrayAsync(cancellationToken);
+        var merchantProjections = await _merchantAccounts.GetSettlementProjectionsAsync(merchantIds, cancellationToken);
+        var openMerchants = merchantProjections.Values.Where(value => value.AmountDue > 0.0001m).ToList();
+        var merchantTotalLiability = openMerchants.Sum(value => value.SettlementLiabilityByOperation.Values.Sum() + value.OpeningRemaining);
+        var merchantDue = openMerchants.Sum(value => value.AmountDue);
+        var total = balances.Sum(value => value.AdjustedAmount) + merchantTotalLiability;
+        var paid = balances.Sum(value => value.ConfirmedCollections) + Math.Max(merchantTotalLiability - merchantDue, 0m);
+        var remaining = balances.Sum(value => value.RemainingAmount) + merchantDue;
+        var refundDue = balances.Sum(value => value.RefundDue);
         var statuses = string.Join(", ", logs.GroupBy(value => value.Status).OrderBy(value => value.Key).Select(value => $"{value.Key}: {value.Count()}"));
-        var message = $"Open-payment weekly summary: {logs.Count} log(s), {logs.Select(value => value.MerchantId).Where(value => value.HasValue).Distinct().Count()} merchant(s), total {balances.Sum(value => value.AdjustedAmount):0.##}, paid {balances.Sum(value => value.ConfirmedCollections):0.##}, remaining {balances.Sum(value => value.RemainingAmount):0.##}, refund due {balances.Sum(value => value.RefundDue):0.##}. Statuses: {(statuses.Length == 0 ? "none" : statuses)}.";
+        var message = $"Open-payment weekly summary: {logs.Count} log(s), {openMerchants.Count} merchant(s), total {total:0.##}, paid {paid:0.##}, remaining {remaining:0.##}, refund due {refundDue:0.##}. Statuses: {(statuses.Length == 0 ? "none" : statuses)}.";
         foreach (var role in new[] { LenseeRoles.Admin, LenseeRoles.ERPAdmin, LenseeRoles.CLevel, LenseeRoles.Accountant })
         {
             if (await _notifications.NotificationLogs.AnyAsync(value => value.AlertType == "OpenPaymentWeeklySummary" && value.ReferenceCode == weekKey && value.TargetRole == role, cancellationToken)) continue;
             var id = Guid.NewGuid();
-            _notifications.NotificationLogs.Add(new NotificationLog { Id = id, AlertType = "OpenPaymentWeeklySummary", Message = message, ReferenceType = "PaymentLog", ReferenceCode = weekKey, ReferenceTitle = "Open-payment weekly summary", TargetRole = role, Channel = "InApp", CreatedAt = now, NotificationNumber = $"NOT-{id:N}".ToUpperInvariant() });
+            _notifications.NotificationLogs.Add(new NotificationLog { Id = id, AlertType = "OpenPaymentWeeklySummary", Message = message, ReferenceType = "PaymentLog", ReferenceCode = weekKey, ReferenceTitle = "Open-payment weekly summary", TargetRole = role, Channel = "InApp", CreatedAt = now });
         }
         await _notifications.SaveChangesAsync(cancellationToken);
     }
