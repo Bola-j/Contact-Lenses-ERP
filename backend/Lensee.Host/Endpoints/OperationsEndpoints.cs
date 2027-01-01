@@ -374,14 +374,21 @@ public static class OperationsEndpoints
         Results.Ok(new { enabled = await ReplenishmentScheduleSettings.IsEnabledAsync(db, cancellationToken) });
 
     private static async Task<IResult> UpdateReplenishmentScheduleAsync(
-        ReplenishmentScheduleRequest request, SharedDbContext db, IClock clock, CancellationToken cancellationToken)
+        ReplenishmentScheduleRequest request, SharedDbContext db, IClock clock, IAuditLogWriter auditLogWriter, CancellationToken cancellationToken)
     {
         if (request.Enabled is not { } enabled)
         {
             return Results.BadRequest();
         }
 
+        var beforeEnabled = await ReplenishmentScheduleSettings.IsEnabledAsync(db, cancellationToken);
         await ReplenishmentScheduleSettings.SetEnabledAsync(db, enabled, clock.EgyptNow, cancellationToken);
+        await auditLogWriter.WriteAsync("SystemSetting", Guid.Empty, "Updated", new
+        {
+            Summary = enabled ? "Enabled automatic replenishment schedule." : "Disabled automatic replenishment schedule.",
+            RecordName = "Automatic replenishment schedule",
+            Changes = new[] { new { Field = "Enabled", Before = (string?)beforeEnabled.ToString(), After = (string?)enabled.ToString() } }
+        }, cancellationToken: cancellationToken);
         return Results.Ok(new { enabled });
     }
 
@@ -395,6 +402,7 @@ public static class OperationsEndpoints
         TargetReplenishmentService replenishmentService,
         ICurrentUser currentUser,
         IClock clock,
+        IAuditLogWriter auditLogWriter,
         CancellationToken cancellationToken)
     {
         if (!LenseeRoles.Normalize(currentUser.Role).Equals(LenseeRoles.Admin, StringComparison.OrdinalIgnoreCase) &&
@@ -406,6 +414,16 @@ public static class OperationsEndpoints
         // The Inventory button is an explicit manual run. It must remain usable even
         // when the midnight scheduled run has already completed for the same Cairo day.
         var serviceResult = await replenishmentService.RunAsync("Manual", request.LocationId, request.SkuId, cancellationToken);
+        await auditLogWriter.WriteAsync("Replenishment", Guid.Empty, "Run", new
+        {
+            Summary = "Ran target replenishment.",
+            RecordName = "Target replenishment run",
+            Changes = new[]
+            {
+                new { Field = "Created Operations", Before = (string?)null, After = serviceResult.CreatedOperations.ToString(CultureInfo.InvariantCulture) },
+                new { Field = "Uncovered Quantity", Before = (string?)null, After = serviceResult.UncoveredQuantity.ToString(CultureInfo.InvariantCulture) }
+            }
+        }, cancellationToken: cancellationToken);
         return Results.Ok(new ReplenishmentReserveResponse(serviceResult.CreatedOperations, serviceResult.UncoveredQuantity, [], []));
     }
 
@@ -838,6 +856,7 @@ public static class OperationsEndpoints
         IdentityDbContext identityDbContext,
         ICurrentUser currentUser,
         IClock clock,
+        IAuditLogWriter auditLogWriter,
         CancellationToken cancellationToken)
     {
         var actorId = currentUser.UserId;
@@ -852,6 +871,7 @@ public static class OperationsEndpoints
             return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Disposition)] = ["Choose CompanyRetained or CourierPassThrough."] });
 
         var setting = await sharedDbContext.SystemSettings.SingleOrDefaultAsync(value => value.Key == CodChargeSettingKey, cancellationToken);
+        var beforeAmount = setting?.Value;
         if (request.FlatAmount is null)
         {
             if (setting is not null) sharedDbContext.SystemSettings.Remove(setting);
@@ -867,10 +887,21 @@ public static class OperationsEndpoints
             setting.UpdatedAt = clock.EgyptNow;
         }
         var dispositionSetting = await sharedDbContext.SystemSettings.SingleOrDefaultAsync(value => value.Key == CodChargeDispositionSettingKey, cancellationToken);
+        var beforeDisposition = NormalizeCodChargeDisposition(dispositionSetting?.Value);
         if (dispositionSetting is null)
             sharedDbContext.SystemSettings.Add(new SystemSetting { Key = CodChargeDispositionSettingKey, Value = requestedDisposition, Description = "Destination of the COD charge for online sale orders.", UpdatedAt = clock.EgyptNow });
         else { dispositionSetting.Value = requestedDisposition; dispositionSetting.Description = "Destination of the COD charge for online sale orders."; dispositionSetting.UpdatedAt = clock.EgyptNow; }
         await sharedDbContext.SaveChangesAsync(cancellationToken);
+        await auditLogWriter.WriteAsync("SystemSetting", Guid.Empty, "Updated", new
+        {
+            Summary = "Updated COD charge settings.",
+            RecordName = "COD charge settings",
+            Changes = new[]
+            {
+                new { Field = "Flat Amount", Before = beforeAmount, After = request.FlatAmount?.ToString("0.##", CultureInfo.InvariantCulture) ?? "Cleared" },
+                new { Field = "Disposition", Before = beforeDisposition, After = requestedDisposition }
+            }
+        }, cancellationToken: cancellationToken);
         return Results.Ok(new CodChargeSettingsResponse(request.FlatAmount.HasValue, request.FlatAmount, requestedDisposition));
     }
 

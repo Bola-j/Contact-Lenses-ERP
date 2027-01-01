@@ -2743,6 +2743,7 @@ public static partial class ReportsEndpoints
         ReportingDbContext reportingDbContext,
         ICurrentUser currentUser,
         IClock clock,
+        IAuditLogWriter auditLogWriter,
         CancellationToken cancellationToken)
     {
         var reportType = NormalizeExportReportType(request.ReportType);
@@ -2762,6 +2763,12 @@ public static partial class ReportsEndpoints
 
         reportingDbContext.ExportLogs.Add(export);
         await reportingDbContext.SaveChangesAsync(cancellationToken);
+        await auditLogWriter.WriteAsync("Export", export.Id, "Exported", new
+        {
+            Summary = $"Exported {reportType}.",
+            RecordName = reportType,
+            Changes = new[] { new { Field = "Report Type", Before = (string?)null, After = reportType } }
+        }, cancellationToken: cancellationToken);
         return Results.Created($"/api/v1/reports/exports/{export.Id}", new ExportLogResponse(export.Id, export.ReportType, export.RequestedBy, currentUser.Role, export.GeneratedUrl, export.CreatedAt));
     }
 

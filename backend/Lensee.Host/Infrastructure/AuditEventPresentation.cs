@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Lensee.Modules.Identity.Data;
 
 namespace Lensee.Host.Infrastructure;
@@ -29,7 +30,44 @@ public static class AuditEventPresentation
             ?? $"{ActionPhrase(audit.Action)} {recordName}.";
         summary = AuditEventPayload.SanitizeReferenceText(summary, audit.EntityType, audit.EntityId, businessReference)!;
 
-        return new AuditPresentation(summary, recordName, changes);
+        var effectiveEntityType = audit.EntityType;
+        var isSyntheticOperation = string.IsNullOrWhiteSpace(businessReference) &&
+            audit.EntityType.Equals("Operation", StringComparison.OrdinalIgnoreCase) &&
+            Regex.IsMatch(recordName, @"^operation OP-[2-9A-HJ-NP-Z]{4}(?:-[2-9A-HJ-NP-Z]{4}){3}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (isSyntheticOperation)
+        {
+            var fields = changes.Select(change => change.Field).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (changes.Count == 1 && fields.SetEquals(["Enabled"]) &&
+                bool.TryParse(changes[0].After, out var enabled))
+            {
+                effectiveEntityType = "SystemSetting";
+                recordName = "Automatic replenishment schedule";
+                summary = enabled ? "Enabled automatic replenishment schedule." : "Disabled automatic replenishment schedule.";
+            }
+            else if (changes.Count > 0 && fields.IsSubsetOf(new HashSet<string>(["Flat Amount", "Disposition"], StringComparer.OrdinalIgnoreCase)))
+            {
+                effectiveEntityType = "SystemSetting";
+                recordName = "COD charge settings";
+                summary = "Updated COD charge settings.";
+            }
+            else if (audit.Action is "Created" or "Create" &&
+                     fields.IsSubsetOf(new HashSet<string>(["Location Id", "Sku Id"], StringComparer.OrdinalIgnoreCase)))
+            {
+                effectiveEntityType = "Replenishment";
+                recordName = "Target replenishment run";
+                summary = "Ran target replenishment.";
+            }
+        }
+
+        if (audit.EntityType.Equals("Export", StringComparison.OrdinalIgnoreCase) &&
+            changes.FirstOrDefault(change => change.Field.Equals("Report Type", StringComparison.OrdinalIgnoreCase))?.After is { Length: > 0 } reportType &&
+            (string.IsNullOrWhiteSpace(businessReference) || recordName.StartsWith("report export ", StringComparison.OrdinalIgnoreCase)))
+        {
+            recordName = reportType;
+            summary = $"Exported {reportType}.";
+        }
+
+        return new AuditPresentation(summary, recordName, changes, effectiveEntityType);
     }
 
     private static JsonElement? ParsePayload(string? changedFields)
@@ -139,5 +177,5 @@ public static class AuditEventPresentation
         : AuditEventPayload.FormatValue(value);
 }
 
-public sealed record AuditPresentation(string Summary, string RecordName, IReadOnlyList<AuditChange> Changes);
+public sealed record AuditPresentation(string Summary, string RecordName, IReadOnlyList<AuditChange> Changes, string EffectiveEntityType);
 public sealed record AuditChange(string Field, string? Before, string? After);

@@ -51,6 +51,47 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
     }
 
     [Fact]
+    public async Task ExportLog_WritesCleanAuditAndCanNavigateToExistingExport()
+    {
+        await _factory.ResetAsync();
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var identity = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
+            identity.AuditLogs.RemoveRange(identity.AuditLogs);
+            await identity.SaveChangesAsync();
+        }
+        var userId = Guid.NewGuid();
+        using var client = _factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, userId, LenseePermissions.ReportsRead, LenseePermissions.AuditRead);
+
+        var createdResponse = await client.PostAsJsonAsync("/api/v1/reports/exports", new
+        {
+            reportType = "stock.csv",
+            generatedUrl = "demo://reports/stock.csv"
+        });
+        var created = await createdResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var exportId = created.GetProperty("id").GetGuid();
+
+        Assert.Equal(HttpStatusCode.Created, createdResponse.StatusCode);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var identity = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
+            var audit = await identity.AuditLogs.SingleAsync(value => value.EntityType == "Export");
+            Assert.Equal(exportId, audit.EntityId);
+            Assert.Equal("Exported", audit.Action);
+            Assert.Contains("stock.csv", audit.ChangedFields);
+            Assert.DoesNotContain("REF-", audit.ChangedFields);
+        }
+
+        var historyResponse = await client.GetAsync("/api/v1/audit?page=1&pageSize=25&entityType=Export");
+        var history = await historyResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var auditId = history.GetProperty("items")[0].GetProperty("id").GetGuid();
+        Assert.True(history.GetProperty("items")[0].GetProperty("canOpenRecord").GetBoolean());
+        using var navigation = await client.GetAsync($"/api/v1/audit/{auditId}/navigation-reference");
+        Assert.Equal(HttpStatusCode.OK, navigation.StatusCode);
+    }
+
+    [Fact]
     public async Task Catalog_IsAuthorizedAndDeclaresBilingualTypedExports()
     {
         using var anonymous = _factory.CreateClient();

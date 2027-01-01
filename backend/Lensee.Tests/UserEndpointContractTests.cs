@@ -409,6 +409,41 @@ public sealed class UserEndpointContractTests : IClassFixture<UserEndpointFactor
     }
 
     [Fact]
+    public async Task SystemSettingAuditHasNoRelatedRecordNavigation()
+    {
+        await _factory.ResetAsync();
+        var auditId = Guid.NewGuid();
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var identity = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
+            identity.AuditLogs.Add(new AuditLog
+            {
+                Id = auditId,
+                EntityType = "SystemSetting",
+                EntityId = Guid.Empty,
+                Action = "Updated",
+                ActorType = "Admin",
+                ActorName = "Amina Hassan",
+                ChangedFields = """{"summary":"Disabled automatic replenishment schedule.","recordName":"Automatic replenishment schedule","changes":[{"field":"Enabled","before":"True","after":"False"}]}""",
+                CreatedAt = DateTime.UtcNow
+            });
+            await identity.SaveChangesAsync();
+        }
+
+        using var client = _factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.AuditRead);
+        var listResponse = await client.GetAsync("/api/v1/audit?page=1&pageSize=25&entityType=SystemSetting");
+        var body = await listResponse.Content.ReadFromJsonAsync<PagedContract<AuditEventContract>>();
+        var navigationResponse = await client.GetAsync($"/api/v1/audit/{auditId}/navigation-reference");
+
+        Assert.Equal(HttpStatusCode.OK, listResponse.StatusCode);
+        var audit = Assert.Single(body!.Items);
+        Assert.Equal("SystemSetting", audit.EntityType);
+        Assert.False(audit.CanOpenRecord);
+        Assert.Equal(HttpStatusCode.NotFound, navigationResponse.StatusCode);
+    }
+
+    [Fact]
     public async Task NavigationReference_ResolvesOnlyForIssuingUserWithCurrentPermission()
     {
         await _factory.ResetAsync();
@@ -514,6 +549,6 @@ public sealed class UserEndpointFactory : WebApplicationFactory<Program>
     }
 }
 
-internal sealed record AuditEventContract(Guid Id, string ActorName, string ActorType, string Section, string Summary, string RecordName, IReadOnlyList<AuditChangeContract> Changes);
+internal sealed record AuditEventContract(Guid Id, string ActorName, string ActorType, string Section, string Summary, string RecordName, IReadOnlyList<AuditChangeContract> Changes, bool CanOpenRecord = false, string EntityType = "");
 internal sealed record AuditChangeContract(string Field, string? Before, string? After);
 internal sealed record NavigationReferenceContract(string Route, string Focus, Guid RecordId);
