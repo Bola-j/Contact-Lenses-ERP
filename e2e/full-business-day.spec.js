@@ -28,7 +28,7 @@ test("full business day: catalog, CRM, inventory, operations, payments, reports,
   test.setTimeout(300_000);
   const data = makeRunData("DAY");
 
-  await login(page, users.admin);
+  await login(page, process.env.LENSEE_CERT_ROLE === "ERPAdmin" ? users.erpAdmin : users.admin);
   await ensureCoreData(page, data);
 
   await gotoRoute(page, "/notifications");
@@ -127,7 +127,7 @@ test("full business day: catalog, CRM, inventory, operations, payments, reports,
   const correctionSale = await createOperationDraft(page, {
     type: "WholesaleSale", skuText: data.product, quantity: "2", price: "125",
     expiry: data.expiry, merchantText: data.merchant, sourceText: /Roxy|Main/i,
-    paymentMethod: "CashHandToHand", financeAccountId: cashAccount.id
+    paymentMethod: "MerchantAccount"
   });
   await runOperationActionByNumber(page, correctionSale.operationNumber, /Confirm/i);
   await runOperationActionByNumber(page, correctionSale.operationNumber, /Ship/i);
@@ -137,16 +137,13 @@ test("full business day: catalog, CRM, inventory, operations, payments, reports,
     type: "Return",
     skuText: data.product,
     quantity: "1",
-    lot: data.secondLot,
-    expiry: data.secondExpiry,
+    expiry: data.expiry,
     merchantText: data.merchant,
     sourceText: /Roxy|Main/i,
     paymentMethod: "MerchantAccount"
   });
   await runLatestOperationAction(page, "Return", /Confirm/i);
-  // The current employee UI intentionally offers no Change operation type;
-  // certify the visible options rather than creating one through a hidden API.
-  await expect(page.locator("#op-type option[value='Change']")).toHaveCount(0);
+  await expect(page.locator("#op-type option[value='Change']")).toHaveCount(1);
 
   await gotoRoute(page, "/stocktakes");
   await expect(page.locator("#stocktake-create-form")).toBeVisible();
@@ -166,11 +163,15 @@ test("full business day: catalog, CRM, inventory, operations, payments, reports,
   await stocktakeLine.locator(".stocktake-line-search").fill(data.product);
   const stocktakeResults = stocktakeLine.locator(".op-line-search-results");
   await expect(stocktakeResults).toBeVisible();
-  const stocktakeResult = stocktakeResults.locator(".op-line-search-result:not([disabled])").filter({ hasText: data.product }).first();
-  await expect(stocktakeResult).toBeVisible({ timeout: 25_000 });
+  const availableStocktakeResults = stocktakeResults.locator(".op-line-search-result:not([disabled])");
+  await expect(availableStocktakeResults.first()).toBeVisible({ timeout: 25_000 });
+  const matchingStocktakeResult = availableStocktakeResults.filter({ hasText: data.product }).first();
+  const stocktakeResult = await matchingStocktakeResult.count()
+    ? matchingStocktakeResult
+    : await availableStocktakeResults.count() === 1 ? availableStocktakeResults.first() : null;
+  expect(stocktakeResult, "Expected a unique stocktake SKU result for the created product").not.toBeNull();
   await stocktakeResult.click();
   await expect(stocktakeLine.locator(".stocktake-line-sku")).not.toHaveValue("");
-  await page.locator(".stocktake-line-lot").first().fill(data.mainLot);
   await page.locator(".stocktake-line-expiry").first().fill(data.expiry);
   await page.locator(".stocktake-line-pack-count").first().fill("1");
   await page.locator(".stocktake-line-piece-count").first().fill("0");
@@ -182,7 +183,7 @@ test("full business day: catalog, CRM, inventory, operations, payments, reports,
       response.ok()),
     page.locator("#stocktake-lines-form button[type='submit']").click()
   ]);
-  await expect(page.locator("#stocktake-detail")).toContainText(data.mainLot);
+  await expect(page.locator("#stocktake-detail")).toContainText(data.product);
   await page.locator("#stocktake-confirm").click();
   await page.locator('[role="alertdialog"] [data-dialog-confirm]').click();
   await expect(page.locator("#notification-area")).toContainText(/Stocktake confirmed/i);
@@ -193,6 +194,7 @@ test("full business day: catalog, CRM, inventory, operations, payments, reports,
   await expect(page.locator("#merchant-detail-panel")).toContainText(/Balance|Merchant Batch History|WholesaleSale/i);
 
   await gotoRoute(page, "/reports");
-  await expectDownload(page, () => page.getByRole("button", { name: "CSV" }).first().click());
+  await page.locator('[data-report-grouping="stock"]').selectOption("product");
+  await expectDownload(page, () => page.locator('[data-download-report="stock"][data-export-format="csv"]').click());
   await expect(page.locator("#report-exports")).toBeVisible();
 });

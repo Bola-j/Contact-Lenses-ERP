@@ -1,11 +1,18 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 
 namespace Lensee.Modules.CRM.Data;
 
 public partial class CrmDbContext : DbContext
 {
+    private static long _inMemoryMerchantCounter;
+    private static long _inMemoryRepresentativeCounter;
+
     public CrmDbContext(DbContextOptions<CrmDbContext> options)
         : base(options)
     {
@@ -16,6 +23,39 @@ public partial class CrmDbContext : DbContext
     public virtual DbSet<MerchantNote> MerchantNotes { get; set; }
 
     public virtual DbSet<Representative> Representatives { get; set; }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        AssignInMemoryReferences();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        AssignInMemoryReferences();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void AssignInMemoryReferences()
+    {
+        if (Database.IsRelational()) return;
+        foreach (var entry in ChangeTracker.Entries<Merchant>().Where(entry => entry.State == EntityState.Added))
+        {
+            if (string.IsNullOrWhiteSpace(entry.Entity.Reference))
+            {
+                var next = Interlocked.Increment(ref _inMemoryMerchantCounter);
+                entry.Entity.Reference = string.Create(CultureInfo.InvariantCulture, $"MER-{next:D12}");
+            }
+        }
+        foreach (var entry in ChangeTracker.Entries<Representative>().Where(entry => entry.State == EntityState.Added))
+        {
+            if (string.IsNullOrWhiteSpace(entry.Entity.Reference))
+            {
+                var next = Interlocked.Increment(ref _inMemoryRepresentativeCounter);
+                entry.Entity.Reference = string.Create(CultureInfo.InvariantCulture, $"REP-{next:D12}");
+            }
+        }
+    }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -35,9 +75,15 @@ public partial class CrmDbContext : DbContext
                 .IsUnique()
                 .HasFilter("(external_provider IS NOT NULL AND external_customer_id IS NOT NULL)");
 
+            entity.HasIndex(e => e.Reference, "ux_merchants_reference").IsUnique();
+
             entity.Property(e => e.Id)
                 .HasDefaultValueSql("uuid_generate_v4()")
                 .HasColumnName("id");
+            entity.Property(e => e.Reference)
+                .HasMaxLength(24)
+                .HasColumnName("reference")
+                .ValueGeneratedOnAdd();
             entity.Property(e => e.Address).HasColumnName("address");
             entity.Property(e => e.BusinessName)
                 .HasMaxLength(255)
@@ -114,9 +160,15 @@ public partial class CrmDbContext : DbContext
 
             entity.HasIndex(e => e.Status, "idx_representatives_status").HasFilter("(is_deleted = false)");
 
+            entity.HasIndex(e => e.Reference, "ux_representatives_reference").IsUnique();
+
             entity.Property(e => e.Id)
                 .HasDefaultValueSql("uuid_generate_v4()")
                 .HasColumnName("id");
+            entity.Property(e => e.Reference)
+                .HasMaxLength(24)
+                .HasColumnName("reference")
+                .ValueGeneratedOnAdd();
             entity.Property(e => e.AssignedLocationId).HasColumnName("assigned_location_id");
             entity.Property(e => e.DeletedAt)
                 .HasColumnType("timestamp without time zone")

@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Lensee.Modules.Catalog.Data;
 using Lensee.Modules.Identity.Data;
 using Lensee.Modules.Inventory.Data;
+using Lensee.Modules.Operations.Data;
 using Lensee.SharedKernel.Abstractions;
 using Lensee.SharedKernel.Security;
 using Microsoft.AspNetCore.Hosting;
@@ -58,6 +59,32 @@ public sealed class InventoryEndpointContractTests : IClassFixture<InventoryEndp
     }
 
     [Fact]
+    public async Task MainWarehousePieceMode_ReturnsEligibleBatchExpiryOptionsForBothModeProduct()
+    {
+        var seed = await _factory.SeedAsync();
+        using var client = _factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.InventoryRead, LenseePermissions.InventoryWrite);
+        var expiry = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(6);
+        var receipt = await PostReceiptAsync(client, new
+        {
+            locationId = seed.LocationA,
+            skuId = seed.SkuId,
+            packQuantity = 2,
+            lotNumber = "PIECE-OPTIONS-MAIN",
+            expiryDate = expiry.ToString("yyyy-MM-dd")
+        });
+
+        var options = await client.GetFromJsonAsync<List<StockOptionContract>>(
+            $"/api/v1/inventory/stock-options?locationId={seed.LocationA}&skuId={seed.SkuId}&entryMode=Pieces");
+
+        Assert.Equal(HttpStatusCode.Created, receipt.StatusCode);
+        Assert.NotNull(options);
+        var option = Assert.Single(options!);
+        Assert.Equal(expiry, option.ExpiryDate);
+        Assert.Equal(4, option.PieceQuantity);
+    }
+
+    [Fact]
     public async Task CLevel_CanReadButCannotWriteInventory()
     {
         var seed = await _factory.SeedAsync();
@@ -88,18 +115,22 @@ public sealed class InventoryEndpointContractTests : IClassFixture<InventoryEndp
 
         using var secondary = _factory.CreateClient();
         secondary.AuthorizeAs(LenseeRoles.Admin, secondaryAdminId, LenseePermissions.UsersWrite);
-        var denied = await secondary.PostAsJsonAsync("/api/v1/inventory/locations", new { name = "Retail Annex", locationType = "Retail" });
+        var denied = await secondary.PostAsJsonAsync("/api/v1/inventory/locations", new { name = "Sub Annex", locationType = "SubWarehouse" });
 
         using var primary = _factory.CreateClient();
         primary.AuthorizeAs(LenseeRoles.Admin, primaryAdminId, LenseePermissions.UsersWrite);
-        var created = await primary.PostAsJsonAsync("/api/v1/inventory/locations", new { name = "Retail Annex", locationType = "Retail" });
-        var duplicate = await primary.PostAsJsonAsync("/api/v1/inventory/locations", new { name = "retail annex", locationType = "Retail" });
+        var created = await primary.PostAsJsonAsync("/api/v1/inventory/locations", new { name = "Sub Annex", locationType = "SubWarehouse" });
+        var duplicate = await primary.PostAsJsonAsync("/api/v1/inventory/locations", new { name = "sub annex", locationType = "SubWarehouse" });
+        var retail = await primary.PostAsJsonAsync("/api/v1/inventory/locations", new { name = "Retail Annex", locationType = "Retail" });
+        var online = await primary.PostAsJsonAsync("/api/v1/inventory/locations", new { name = "Online Annex", locationType = "Online" });
         var secondMain = await primary.PostAsJsonAsync("/api/v1/inventory/locations", new { name = "Second Main", locationType = "MainWarehouse" });
 
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, secondMain.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, retail.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, online.StatusCode);
     }
 
     [Fact]
@@ -139,6 +170,32 @@ public sealed class InventoryEndpointContractTests : IClassFixture<InventoryEndp
     }
 
     [Fact]
+    public async Task PieceOnlyStock_AppearsInBalanceListWithoutDoubleCounting()
+    {
+        await _factory.ResetAsync();
+        var seed = await _factory.SeedAsync(withBalance: true);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var inventory = scope.ServiceProvider.GetRequiredService<InventoryDbContext>();
+            inventory.OpenedPieceLots.AddRange(
+                new OpenedPieceLot { Id = Guid.NewGuid(), LocationId = seed.LocationA, SkuId = seed.SkuId, SourceBatchId = Guid.NewGuid(), OpenedDate = new DateOnly(2026, 12, 12), PieceExpiryDate = new DateOnly(2028, 1, 1), LoosePieceQuantity = 24, CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow },
+                new OpenedPieceLot { Id = Guid.NewGuid(), LocationId = seed.LocationB, SkuId = seed.SkuId, SourceBatchId = Guid.NewGuid(), OpenedDate = new DateOnly(2026, 12, 12), PieceExpiryDate = new DateOnly(2028, 1, 1), LoosePieceQuantity = 16, CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow },
+                new OpenedPieceLot { Id = Guid.NewGuid(), LocationId = seed.LocationB, SkuId = seed.SkuId, SourceBatchId = Guid.NewGuid(), OpenedDate = new DateOnly(2026, 12, 12), PieceExpiryDate = new DateOnly(2020, 1, 1), LoosePieceQuantity = 9, CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow });
+            await inventory.SaveChangesAsync();
+        }
+        using var client = _factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.InventoryRead);
+        var first = await client.GetFromJsonAsync<PagedContract<StockBalanceContract>>($"/api/v1/inventory/stock-balances?skuId={seed.SkuId}&pageSize=1&page=1");
+        var second = await client.GetFromJsonAsync<PagedContract<StockBalanceContract>>($"/api/v1/inventory/stock-balances?skuId={seed.SkuId}&pageSize=1&page=2");
+        Assert.Equal(2, first!.TotalCount);
+        Assert.Equal(2, second!.TotalCount);
+        var rows = first.Items.Concat(second.Items).ToList();
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(rows, row => row.LocationId == seed.LocationB && row.AvailablePacks == 0 && row.AvailableLoosePieces == 16);
+        Assert.Contains(rows, row => row.LocationId == seed.LocationA && row.AvailableLoosePieces == 24);
+    }
+
+    [Fact]
     public async Task StockBalances_FilterByColorBeforePaginationAndCountAcrossLocations()
     {
         await _factory.ResetAsync();
@@ -174,6 +231,32 @@ public sealed class InventoryEndpointContractTests : IClassFixture<InventoryEndp
         Assert.All(hazel.Items, item => Assert.Equal(seed.SkuId, item.SkuId));
         Assert.NotNull(transparent);
         Assert.Contains(transparent!.Items, item => item.SkuId == transparentSkuId);
+    }
+
+    [Fact]
+    public async Task StockBalances_FilterByProductBeforePaginationIncludingZeroStock()
+    {
+        await _factory.ResetAsync();
+        var matching = await _factory.SeedAsync(withBalance: true);
+        var other = await _factory.SeedAsync(withBalance: true);
+        using var scope = _factory.Services.CreateScope();
+        var catalog = scope.ServiceProvider.GetRequiredService<CatalogDbContext>();
+        var productId = await catalog.Skus.Where(sku => sku.Id == matching.SkuId)
+            .Select(sku => sku.ProductId).SingleAsync();
+
+        using var client = _factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.InventoryRead);
+        var filter = $"/api/v1/inventory/stock-balances?productId={productId}";
+        var stocked = await client.GetFromJsonAsync<PagedContract<StockBalanceContract>>(filter);
+        var zeroStock = await client.GetFromJsonAsync<PagedContract<StockBalanceContract>>(
+            $"{filter}&includeZeroStock=true&pageSize=1&page=2");
+        var differentSku = await client.GetFromJsonAsync<PagedContract<StockBalanceContract>>(
+            $"{filter}&skuId={other.SkuId}");
+
+        Assert.Equal(matching.SkuId, Assert.Single(stocked!.Items).SkuId);
+        Assert.Equal(4, zeroStock!.TotalCount);
+        Assert.Equal(matching.SkuId, Assert.Single(zeroStock.Items).SkuId);
+        Assert.Equal(0, differentSku!.TotalCount);
     }
 
     [Fact]
@@ -303,6 +386,27 @@ public sealed class InventoryEndpointContractTests : IClassFixture<InventoryEndp
     }
 
     [Fact]
+    public async Task Receipt_PiecesStayLooseAndReplayWithoutDuplicatingStock()
+    {
+        var seed = await _factory.SeedAsync();
+        using var client = _factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.InventoryRead, LenseePermissions.InventoryWrite);
+        var key = Guid.NewGuid();
+        var payload = new { locationId = seed.LocationA, skuId = seed.SkuId, packQuantity = 0, entryMode = "Pieces", pieceQuantity = 5, lotNumber = "loose-receipt" };
+
+        var first = await PostReceiptAsync(client, payload, key);
+        var replay = await PostReceiptAsync(client, payload, key);
+        using var scope = _factory.Services.CreateScope();
+        var inventory = scope.ServiceProvider.GetRequiredService<InventoryDbContext>();
+        var lots = await inventory.OpenedPieceLots.Where(lot => lot.LocationId == seed.LocationA && lot.SkuId == seed.SkuId).ToListAsync();
+
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, replay.StatusCode);
+        Assert.Contains(lots, lot => lot.LoosePieceQuantity == 5);
+        Assert.Single(lots);
+    }
+
+    [Fact]
     public async Task Receipt_ReplaysCompletedCommandAfterReferencedRecordsBecomeInactive()
     {
         var seed = await _factory.SeedAsync();
@@ -375,6 +479,63 @@ public sealed class InventoryEndpointContractTests : IClassFixture<InventoryEndp
 
         Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
     }
+
+    [Fact]
+    public async Task BatchExpiryGroups_CombineSkuPacksAndLoosePiecesWithoutMixingLocations()
+    {
+        var seed = await _factory.SeedAsync();
+        var secondSkuId = Guid.NewGuid();
+        var expiry = new DateOnly(2028, 6, 1);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var catalog = scope.ServiceProvider.GetRequiredService<CatalogDbContext>();
+            var inventory = scope.ServiceProvider.GetRequiredService<InventoryDbContext>();
+            var productId = (await catalog.Skus.SingleAsync(sku => sku.Id == seed.SkuId)).ProductId;
+            catalog.Skus.Add(new Sku { Id = secondSkuId, ProductId = productId, SkuCode = $"SECOND-{secondSkuId:N}", ColorName = "Blue", IsActive = true });
+            var sourceBatchId = Guid.NewGuid();
+            inventory.InventoryBatches.AddRange(
+                new InventoryBatch { Id = sourceBatchId, LocationId = seed.LocationA, SkuId = seed.SkuId, LotNumber = "A", ExpiryDate = expiry, Quantity = 3, CreatedAt = DateTime.UtcNow },
+                new InventoryBatch { Id = Guid.NewGuid(), LocationId = seed.LocationA, SkuId = secondSkuId, LotNumber = "B", ExpiryDate = expiry, Quantity = 2, CreatedAt = DateTime.UtcNow },
+                new InventoryBatch { Id = Guid.NewGuid(), LocationId = seed.LocationB, SkuId = seed.SkuId, LotNumber = "C", ExpiryDate = expiry, Quantity = 4, CreatedAt = DateTime.UtcNow },
+                new InventoryBatch { Id = Guid.NewGuid(), LocationId = seed.LocationA, SkuId = seed.SkuId, LotNumber = null, ExpiryDate = expiry.AddDays(1), Quantity = 0, CreatedAt = DateTime.UtcNow });
+            inventory.OpenedPieceLots.Add(new OpenedPieceLot { Id = Guid.NewGuid(), LocationId = seed.LocationA, SkuId = seed.SkuId,
+                SourceBatchId = sourceBatchId, LotNumber = null, PieceExpiryDate = expiry, OpenedDate = expiry.AddDays(-10),
+                LoosePieceQuantity = 5, CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow });
+            await catalog.SaveChangesAsync();
+            await inventory.SaveChangesAsync();
+        }
+
+        using var client = _factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.InventoryRead);
+        var result = await client.GetFromJsonAsync<PagedContract<BatchExpiryGroupContract>>(
+            $"/api/v1/inventory/batch-expiry-groups?locationId={seed.LocationA}&pageSize=1");
+        Assert.NotNull(result);
+        Assert.Equal(1, result!.TotalCount);
+        var group = Assert.Single(result.Items);
+        Assert.Equal(5, group.PackQuantity);
+        Assert.Equal(5, group.LoosePieceQuantity);
+        Assert.Equal(15, group.TotalPieces);
+        Assert.Equal(2, group.Skus.Count);
+        Assert.Contains(group.Skus.SelectMany(sku => sku.Entries), entry => entry.StockUnit == "Piece" && entry.LotNumber is null);
+        Assert.Contains(group.Skus.SelectMany(sku => sku.Entries), entry => entry.StockUnit == "Pack" && entry.PackQuantity == 3 && entry.AvailablePackQuantity == 3);
+        Assert.Contains(group.Skus.SelectMany(sku => sku.Entries), entry => entry.StockUnit == "Piece" && entry.LoosePieceQuantity == 5 && entry.AvailablePieceQuantity == 5);
+
+        var blue = await client.GetFromJsonAsync<PagedContract<BatchExpiryGroupContract>>(
+            $"/api/v1/inventory/batch-expiry-groups?locationId={seed.LocationA}&colorName=Blue");
+        Assert.Equal(2, Assert.Single(blue!.Items).PackQuantity);
+        var empty = await client.GetFromJsonAsync<PagedContract<BatchExpiryGroupContract>>(
+            $"/api/v1/inventory/batch-expiry-groups?locationId={seed.LocationA}&includeEmpty=true&pageSize=1&page=2");
+        Assert.Equal(2, empty!.TotalCount);
+        Assert.Single(empty.Items);
+
+        using var clerk = _factory.CreateClient();
+        clerk.AuthorizeAsAtLocation(LenseeRoles.WarehouseClerk, seed.LocationA, LenseePermissions.InventoryRead);
+        var scoped = await clerk.GetFromJsonAsync<PagedContract<BatchExpiryGroupContract>>("/api/v1/inventory/batch-expiry-groups");
+        Assert.Equal(1, scoped!.TotalCount);
+        Assert.Equal(seed.LocationA, Assert.Single(scoped.Items).LocationId);
+        var forbidden = await clerk.GetAsync($"/api/v1/inventory/batch-expiry-groups?locationId={seed.LocationB}");
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+    }
 }
 
 public sealed class InventoryEndpointFactory : WebApplicationFactory<Program>
@@ -400,10 +561,12 @@ public sealed class InventoryEndpointFactory : WebApplicationFactory<Program>
             services.RemoveAll<DbContextOptions<CatalogDbContext>>();
             services.RemoveAll<DbContextOptions<IdentityDbContext>>();
             services.RemoveAll<DbContextOptions<InventoryDbContext>>();
+            services.RemoveAll<DbContextOptions<OperationsDbContext>>();
             services.RemoveAll<IAuditLogWriter>();
             services.AddDbContext<CatalogDbContext>(options => options.UseInMemoryDatabase(_databaseName));
             services.AddDbContext<IdentityDbContext>(options => options.UseInMemoryDatabase(_databaseName));
             services.AddDbContext<InventoryDbContext>(options => options.UseInMemoryDatabase(_databaseName));
+            services.AddDbContext<OperationsDbContext>(options => options.UseInMemoryDatabase(_databaseName));
             services.AddSingleton<IAuditLogWriter, NoOpAuditLogWriter>();
 
             services.AddAuthentication(options =>
@@ -571,12 +734,16 @@ internal sealed class NoOpAuditLogWriter : IAuditLogWriter
 }
 
 public sealed record InventorySeed(Guid LocationA, Guid LocationB, Guid SkuId);
+public sealed record StockOptionContract(Guid LocationId, Guid SkuId, string? LotNumber, DateOnly? ExpiryDate, int PackQuantity, int? PieceQuantity, int LoosePieceQuantity, string Label);
 
 public sealed record LocationContract(Guid Id, string Name, string LocationType, bool IsActive);
 
-public sealed record StockBalanceContract(Guid LocationId, string LocationType, Guid SkuId, int AvailablePacks, int? AvailablePieces);
+public sealed record StockBalanceContract(Guid LocationId, string LocationType, Guid SkuId, int AvailablePacks, int? AvailablePieces, int AvailableLoosePieces = 0, int HeldLoosePieces = 0);
 
 public sealed record InventoryReceiptContract(Guid BatchId, Guid LocationId, Guid SkuId, int BatchPackQuantity);
+public sealed record BatchExpiryEntryContract(string StockUnit, string? LotNumber, int PackQuantity, int LoosePieceQuantity, int AvailablePackQuantity, int AvailablePieceQuantity);
+public sealed record BatchExpirySkuContract(Guid SkuId, IReadOnlyList<BatchExpiryEntryContract> Entries);
+public sealed record BatchExpiryGroupContract(Guid LocationId, int PackQuantity, int LoosePieceQuantity, long? TotalPieces, IReadOnlyList<BatchExpirySkuContract> Skus);
 
 public sealed record ProductCategoryTotalContract(Guid CategoryId, string CategoryName, int ProductCount, int SkuCount, int TotalPacks, int? TotalPieces, IReadOnlyList<ProductTotalContract> Products);
 public sealed record ProductTotalContract(Guid ProductId, string ProductName, int SkuCount, int TotalPacks, int? TotalPieces, IReadOnlyList<ProductRateTotalContract> RateTotals);

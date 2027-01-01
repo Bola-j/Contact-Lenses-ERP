@@ -7,6 +7,8 @@ public partial class Representative
 {
     public Guid Id { get; set; }
 
+    public string Reference { get; set; } = null!;
+
     public string Name { get; set; } = null!;
 
     public List<string> PhoneNumbers { get; set; } = null!;

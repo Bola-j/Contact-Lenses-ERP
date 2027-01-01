@@ -237,6 +237,9 @@ public static class CatalogEndpoints
 
     private static async Task<Ok<PagedResult<ProductListResponse>>> ListProductsAsync(
         string? search,
+        Guid? categoryId,
+        Guid? brandId,
+        string? productType,
         bool? includeInactive,
         int? page,
         int? pageSize,
@@ -254,13 +257,29 @@ public static class CatalogEndpoints
             query = query.Where(product => product.IsActive && product.DeletedAt == null);
         }
 
+        if (categoryId.HasValue)
+        {
+            query = query.Where(product => product.CategoryId == categoryId.Value);
+        }
+
+        if (brandId.HasValue)
+        {
+            query = query.Where(product => product.BrandId == brandId.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(productType))
+        {
+            query = query.Where(product => product.ProductType == productType.Trim());
+        }
+
         if (!string.IsNullOrWhiteSpace(search))
         {
             var pattern = $"%{search.Trim()}%";
             query = query.Where(product =>
                 EF.Functions.ILike(product.Name, pattern) ||
                 EF.Functions.ILike(product.Brand.Name, pattern) ||
-                EF.Functions.ILike(product.Category.Name, pattern));
+                EF.Functions.ILike(product.Category.Name, pattern) ||
+                EF.Functions.ILike(product.ProductType, pattern));
         }
 
         var total = await query.CountAsync(cancellationToken);

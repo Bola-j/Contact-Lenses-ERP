@@ -219,7 +219,7 @@ public static partial class FinanceEndpoints
             try
             {
                 feeEntry = await ledger.PostMovementAsync("FinanceExpense", fee.Id, "Finance", fee.MovementMethod, fee.Amount, fee.FinanceAccountId,
-                    null, "OperatingExpense", FinanceLedgerService.Debit, actor, request.BusinessDate, null, ct);
+                    null, "TransferFee", FinanceLedgerService.Debit, actor, request.BusinessDate, null, ct);
             }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "finance-transfer-fee-concurrency-conflict", detail = "The transfer fee account changed during posting. Refresh and try again." }); }
             catch (DbUpdateException) { return Results.Conflict(new { code = "finance-transfer-fee-save-conflict", detail = "The transfer fee ledger entry could not be saved." }); }
@@ -235,8 +235,9 @@ public static partial class FinanceEndpoints
         return Results.Created($"/api/v1/finance/transfers/{transfer.Id}", transfer);
     }
 
-    private static async Task<IResult> ListWithdrawalRepaymentsAsync(Guid id, FinanceDbContext finance, CancellationToken ct)
+    private static async Task<IResult> ListWithdrawalRepaymentsAsync(Guid id, FinanceDbContext finance, ICurrentUser currentUser, CancellationToken ct)
     {
+        if (currentUser.Role == "Accountant") return Results.Forbid();
         if (!await finance.CLevelWithdrawals.AnyAsync(value => value.Id == id, ct)) return Results.NotFound();
         var withdrawal = await finance.CLevelWithdrawals.AsNoTracking().SingleAsync(value => value.Id == id, ct);
         var lineageIds = await WithdrawalLineageIdsAsync(finance, withdrawal, ct);

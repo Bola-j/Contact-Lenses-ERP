@@ -7,6 +7,8 @@ public partial class Merchant
 {
     public Guid Id { get; set; }
 
+    public string Reference { get; set; } = null!;
+
     public string BusinessName { get; set; } = null!;
 
     public string ContactPersonName { get; set; } = null!;

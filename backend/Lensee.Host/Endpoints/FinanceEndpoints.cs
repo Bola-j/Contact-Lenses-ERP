@@ -162,13 +162,15 @@ public static partial class FinanceEndpoints
         });
     }
 
-    private static async Task<IResult> ListLedgerAsync(FinanceDbContext finance, Guid? accountId = null, DateOnly? from = null, DateOnly? to = null, string? status = null, string? sourceType = null, string? category = null, string? reference = null, int page = 1, int pageSize = 50, CancellationToken ct = default)
+    private static async Task<IResult> ListLedgerAsync(FinanceDbContext finance, ICurrentUser currentUser, Guid? accountId = null, DateOnly? from = null, DateOnly? to = null, string? status = null, string? sourceType = null, string? category = null, string? reference = null, int page = 1, int pageSize = 50, CancellationToken ct = default)
     {
         if (from.HasValue && to.HasValue && from > to)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["dateRange"] = ["From must be earlier than or equal to To."] });
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 200);
         var query = finance.FinanceLedgerEntries.AsNoTracking().AsQueryable();
+        if (currentUser.Role == "Accountant")
+            query = query.Where(value => value.SourceType != "CLevelWithdrawal" && value.SourceType != "CLevelWithdrawalRepayment" && value.Category != "CLevelWithdrawal" && value.Category != "CLevelWithdrawalRepayment" && value.Category != "CLevelWithdrawalRepaymentReversal");
         if (accountId.HasValue) query = query.Where(value => value.FinanceAccountId == accountId.Value);
         if (from.HasValue) query = query.Where(value => value.BusinessDate >= from.Value);
         if (to.HasValue) query = query.Where(value => value.BusinessDate <= to.Value);
@@ -179,6 +181,19 @@ public static partial class FinanceEndpoints
         query = query.OrderByDescending(value => value.BusinessDate).ThenByDescending(value => value.CreatedAt);
         var total = await query.CountAsync(ct);
         var rows = await query.Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
+        var transferFeeExpenseIds = rows.Where(value => value.SourceType == "FinanceExpense")
+            .Select(value => value.SourceId).Distinct().ToArray();
+        if (transferFeeExpenseIds.Length > 0)
+        {
+            var confirmedTransferFeeIds = await finance.FinanceExpenses.AsNoTracking()
+                .Where(value => value.TransferId != null && value.Category == "TransferFee" && transferFeeExpenseIds.Contains(value.Id))
+                .Select(value => value.Id).ToArrayAsync(ct);
+            var confirmedTransferFeeSet = confirmedTransferFeeIds.ToHashSet();
+            // Ledger entries are immutable. Correct the display category from the linked
+            // transfer-fee expense without rewriting the historical ledger row.
+            foreach (var row in rows.Where(value => confirmedTransferFeeSet.Contains(value.SourceId)))
+                row.Category = "TransferFee";
+        }
         return Results.Ok(new { page, pageSize, totalCount = total, totalPages = (int)Math.Ceiling(total / (double)pageSize), rows });
     }
 
@@ -266,15 +281,13 @@ public static partial class FinanceEndpoints
         });
     }
 
-    private static async Task<IResult> GetOverviewAsync(FinanceDbContext finance, PaymentsDbContext payments, FinanceLedgerService service, CancellationToken ct)
+    private static async Task<IResult> GetOverviewAsync(FinanceDbContext finance, PaymentsDbContext payments, FinanceLedgerService service, MerchantAccountService merchantAccountService, CancellationToken ct)
     {
         var balances = await service.GetExpectedBalancesAsync(ct);
-        var merchantOutstanding = await payments.MerchantOperationObligations.AsNoTracking()
-            .Where(value => value.Status != "Settled" && value.Status != "Reversed")
-            .Select(value => value.OriginalAmount - (payments.EffectiveAllocations()
-                .Where(allocation => allocation.ObligationId == value.Id)
-                .Sum(allocation => (decimal?)allocation.Amount) ?? 0m))
-            .SumAsync(ct);
+        var merchantIds = await payments.MerchantReceivableAccounts.AsNoTracking()
+            .Select(value => value.MerchantId).ToArrayAsync(ct);
+        var merchantProjections = await merchantAccountService.GetSettlementProjectionsAsync(merchantIds, ct);
+        var merchantOutstanding = merchantProjections.Values.Sum(value => value.AmountDue);
         var entries = finance.FinanceLedgerEntries.AsNoTracking().Where(value => value.Status == "Posted");
         var rows = await entries.GroupBy(value => value.Category).Select(group => new { category = group.Key, inflow = group.Where(value => value.Direction == FinanceLedgerService.Credit).Sum(value => (decimal?)value.Amount) ?? 0m, outflow = group.Where(value => value.Direction == FinanceLedgerService.Debit).Sum(value => (decimal?)value.Amount) ?? 0m }).ToListAsync(ct);
         return Results.Ok(new { accounts = balances, expectedCash = balances.Where(value => value.Type == FinanceLedgerService.CashOnHand).Sum(value => value.ExpectedBalance), expectedBank = balances.Where(value => value.Type == FinanceLedgerService.BankAccount).Sum(value => value.ExpectedBalance), expectedWallet = balances.Where(value => value.Type == FinanceLedgerService.Wallet).Sum(value => value.ExpectedBalance), totalLiquidFunds = balances.Sum(value => value.ExpectedBalance), outstandingMerchantReceivable = merchantOutstanding, categories = rows });
@@ -426,8 +439,9 @@ public static partial class FinanceEndpoints
         return Results.Ok(await identity.Users.AsNoTracking().Where(value => value.IsActive && value.Role == LenseeRoles.CLevel).OrderBy(value => value.FullName).Select(value => new { value.Id, value.FullName, value.Username, value.Role }).ToListAsync(ct));
     }
 
-    private static async Task<IResult> ListWithdrawalsAsync(FinanceDbContext finance, IdentityDbContext identity, int page = 1, int pageSize = 50, string? status = null, Guid? accountId = null, DateOnly? from = null, DateOnly? to = null, string? reference = null, CancellationToken ct = default)
+    private static async Task<IResult> ListWithdrawalsAsync(FinanceDbContext finance, IdentityDbContext identity, ICurrentUser currentUser, int page = 1, int pageSize = 50, string? status = null, Guid? accountId = null, DateOnly? from = null, DateOnly? to = null, string? reference = null, CancellationToken ct = default)
     {
+        if (currentUser.Role == "Accountant") return Results.Forbid();
         if (from.HasValue && to.HasValue && from > to)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["dateRange"] = ["From must be earlier than or equal to To."] });
         page = Math.Max(1, page); pageSize = Math.Clamp(pageSize, 1, 200);
@@ -462,7 +476,7 @@ public static partial class FinanceEndpoints
         // Creation is a non-posting workflow step. Treasury must not move until a
         // separate approval is still required before the PendingReview withdrawal
         // affects treasury. The creator may approve; the C-Level beneficiary may not.
-        var entity = new CLevelWithdrawal { Id = Guid.NewGuid(), AssignedToCLevelUserId = request.AssignedToCLevelUserId, AssignedByUserId = actor, FinanceAccountId = request.FinanceAccountId, Amount = request.Amount, MovementMethod = request.MovementMethod, BusinessDate = request.BusinessDate, Reason = request.Reason.Trim(), CategoryId = category?.Id, Status = "Draft", CreatedByUserId = actor, CreatedAt = clock.EgyptNow, ExternalReference = Clean(request.ExternalReference), CorrelationId = Clean(request.CorrelationId) };
+        var entity = new CLevelWithdrawal { Id = Guid.NewGuid(), AssignedToCLevelUserId = request.AssignedToCLevelUserId, AssignedByUserId = actor, FinanceAccountId = request.FinanceAccountId, Amount = request.Amount, MovementMethod = request.MovementMethod, BusinessDate = request.BusinessDate, Reason = (request.Reason ?? string.Empty).Trim(), CategoryId = category?.Id, Status = "Draft", CreatedByUserId = actor, CreatedAt = clock.EgyptNow, ExternalReference = Clean(request.ExternalReference), CorrelationId = Clean(request.CorrelationId) };
         finance.CLevelWithdrawals.Add(entity);
         await PersistenceBoundary.CommitAsync(finance, ct);
         return Results.Created($"/api/v1/finance/withdrawals/{entity.Id}", ToWithdrawalResponse(entity));
@@ -609,7 +623,7 @@ public static partial class FinanceEndpoints
     private static async Task<bool> IsPrimaryAdminAsync(IdentityDbContext identity, Guid? id, CancellationToken ct) => id is Guid actor && await identity.Users.AsNoTracking().AnyAsync(value => value.Id == actor && value.IsActive && value.Role == LenseeRoles.Admin, ct);
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     private static Dictionary<string, string[]> ValidateExpense(FinanceExpenseRequest request) { var errors = new Dictionary<string, string[]>(); if (request.Amount <= 0) errors[nameof(request.Amount)] = ["Amount must be positive."]; if (string.IsNullOrWhiteSpace(request.Category)) errors[nameof(request.Category)] = ["Expense category is required."]; if (request.Category == "Other" && string.IsNullOrWhiteSpace(request.Description)) errors[nameof(request.Description)] = ["Description is required for Other."]; if (!MovementMethods.Contains(request.MovementMethod)) errors[nameof(request.MovementMethod)] = ["Movement method is invalid."]; return errors; }
-    private static Dictionary<string, string[]> ValidateWithdrawal(CLevelWithdrawalRequest request) { var errors = new Dictionary<string, string[]>(); if (request.Amount <= 0) errors[nameof(request.Amount)] = ["Amount must be positive."]; if (string.IsNullOrWhiteSpace(request.Reason)) errors[nameof(request.Reason)] = ["Reason is required."]; if (!MovementMethods.Contains(request.MovementMethod)) errors[nameof(request.MovementMethod)] = ["Movement method is invalid."]; return errors; }
+    private static Dictionary<string, string[]> ValidateWithdrawal(CLevelWithdrawalRequest request) { var errors = new Dictionary<string, string[]>(); if (request.Amount <= 0) errors[nameof(request.Amount)] = ["Amount must be positive."]; if (!MovementMethods.Contains(request.MovementMethod)) errors[nameof(request.MovementMethod)] = ["Movement method is invalid."]; return errors; }
     private static readonly HashSet<string> MovementMethods = ["CashHandToHand", "BankTransfer", "Wallet"];
     private static bool MovementMatchesAccount(string method, string accountType)
         => FinanceLedgerService.MovementMatchesAccount(method, accountType);
@@ -916,5 +930,5 @@ public sealed record FinanceOpeningBalanceCorrectionRequest(decimal Amount, stri
 public sealed record FinanceExpenseRequest(Guid FinanceAccountId, decimal Amount, string Category, string MovementMethod, DateOnly BusinessDate, string? Description, string? ExternalReference, string? CorrelationId);
 public sealed record FinanceExpenseCorrectionRequest(Guid FinanceAccountId, decimal Amount, string? Category, string? MovementMethod, DateOnly? BusinessDate, string? Description, string? ExternalReference, string? CorrelationId);
 public sealed record FinanceReviewRequest(string Reason);
-public sealed record CLevelWithdrawalRequest(Guid AssignedToCLevelUserId, Guid FinanceAccountId, decimal Amount, string MovementMethod, DateOnly BusinessDate, string Reason, string? ExternalReference, string? CorrelationId, Guid? CategoryId = null);
+public sealed record CLevelWithdrawalRequest(Guid AssignedToCLevelUserId, Guid FinanceAccountId, decimal Amount, string MovementMethod, DateOnly BusinessDate, string? Reason, string? ExternalReference, string? CorrelationId, Guid? CategoryId = null);
 public sealed record CLevelWithdrawalCorrectionRequest(Guid AssignedToCLevelUserId, Guid FinanceAccountId, decimal Amount, string? MovementMethod, DateOnly? BusinessDate, string? Reason, string? ExternalReference, string? CorrelationId);

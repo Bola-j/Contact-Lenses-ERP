@@ -63,10 +63,144 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
         await using var content = await response.Content.ReadAsStreamAsync();
         using var payload = await JsonDocument.ParseAsync(content);
         var stock = payload.RootElement.EnumerateArray().Single(item => item.GetProperty("key").GetString() == "stock");
+        var recalls = payload.RootElement.EnumerateArray().Single(item => item.GetProperty("key").GetString() == "merchant-expiry-recalls");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains(stock.GetProperty("formats").EnumerateArray(), value => value.GetString() == "xlsx");
         Assert.Contains(stock.GetProperty("languages").EnumerateArray(), value => value.GetString() == "bi");
+        Assert.Contains(recalls.GetProperty("formats").EnumerateArray(), value => value.GetString() == "pdf");
+        Assert.Contains(recalls.GetProperty("formats").EnumerateArray(), value => value.GetString() == "xlsx");
+        Assert.Contains(recalls.GetProperty("formats").EnumerateArray(), value => value.GetString() == "csv");
+    }
+
+    [Theory]
+    [InlineData(LenseeRoles.Admin, true)]
+    [InlineData(LenseeRoles.CLevel, true)]
+    [InlineData(LenseeRoles.ERPAdmin, false)]
+    [InlineData(LenseeRoles.Accountant, false)]
+    [InlineData(LenseeRoles.WarehouseClerk, false)]
+    public async Task Catalog_FinancialSummaryRequiresExecutiveRole(string role, bool expectedVisible)
+    {
+        using var client = _factory.CreateClient();
+        var permissions = expectedVisible
+            ? new[] { LenseePermissions.ReportsRead, LenseePermissions.ExecutiveSummaryRead }
+            : [LenseePermissions.ReportsRead];
+        client.AuthorizeAs(role, permissions);
+
+        using var response = await client.GetAsync("/api/v1/reports/catalog");
+        response.EnsureSuccessStatusCode();
+        using var payload = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var visible = payload.RootElement.EnumerateArray()
+            .Any(item => item.GetProperty("key").GetString() == "financial-summary");
+
+        Assert.Equal(expectedVisible, visible);
+    }
+
+    [Theory]
+    [InlineData(LenseeRoles.ERPAdmin)]
+    [InlineData(LenseeRoles.Accountant)]
+    [InlineData(LenseeRoles.WarehouseClerk)]
+    public async Task FinancialSummaryExport_RejectsRolesWithoutExecutiveAccess(string role)
+    {
+        using var client = _factory.CreateClient();
+        client.AuthorizeAs(role, LenseePermissions.ReportsRead);
+
+        using var response = await client.GetAsync("/api/v1/reports/financial-summary/export?format=pdf&language=en");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task FinancialSummaryExport_UsesFixedKeyWithoutQueryParameter()
+    {
+        using var client = _factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.ReportsRead, LenseePermissions.ExecutiveSummaryRead);
+
+        using var response = await client.GetAsync("/api/v1/reports/financial-summary/export?format=csv&language=en");
+        using var queryOverride = await client.GetAsync("/api/v1/reports/financial-summary/export?format=csv&language=en&key=operations");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, queryOverride.StatusCode);
+        Assert.Contains("format", await response.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("format", await queryOverride.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task MerchantExpiryRecallReport_IncludesSiblingSkuHistoryAndPrioritizesNoStockStatus()
+    {
+        await _factory.ResetAsync();
+        var seed = await _factory.SeedPrintableDocumentsAsync();
+        var expiry = new DateOnly(2028, 6, 1);
+        Guid existingSkuId;
+        Guid siblingSkuId;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var catalog = scope.ServiceProvider.GetRequiredService<CatalogDbContext>();
+            var operations = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+            existingSkuId = operations.OperationLines.Single(line => line.OperationId == seed.OperationId).SkuId;
+            var productId = catalog.Skus.Single(sku => sku.Id == existingSkuId).ProductId;
+            siblingSkuId = Guid.NewGuid();
+            var noHistorySkuId = Guid.NewGuid();
+            catalog.Skus.Add(new Sku { Id = siblingSkuId, ProductId = productId, SkuCode = "SIBLING-SKU", IsActive = true });
+            catalog.Skus.Add(new Sku { Id = noHistorySkuId, ProductId = productId, SkuCode = "NO-HISTORY-SKU", IsActive = true });
+            var saleId = Guid.NewGuid();
+            operations.OperationLogs.Add(new OperationLog
+            {
+                Id = saleId, OperationNumber = "OP-RECALLED-SKU-SALE", OperationType = "WholesaleSale", Status = "Completed",
+                ClientId = seed.MerchantId, ClientName = "Prototype Optical Center", CreatedBy = Guid.NewGuid(),
+                CreatedAt = new DateTime(2026, 8, 5), ConfirmedAt = new DateTime(2026, 8, 5)
+            });
+            operations.OperationLines.Add(new OperationLine
+            {
+                Id = Guid.NewGuid(), OperationId = saleId, SkuId = existingSkuId, ProductNameSnapshot = "Horizon Clear -0.75",
+                SkuCodeSnapshot = "CLR-HZ-075", Section = "Main", Quantity = 1, EntryMode = "Packs", PiecesPerPackSnapshot = 10,
+                LotNumber = "RECALLED-LOT", ExpiryDate = expiry
+            });
+            var returnId = Guid.NewGuid();
+            operations.OperationLogs.Add(new OperationLog
+            {
+                Id = returnId, OperationNumber = "OP-SIBLING-SALE-RETURN", OperationType = "Return", Status = "Confirmed",
+                ClientId = seed.MerchantId, ClientName = "Prototype Optical Center", CreatedBy = Guid.NewGuid(),
+                CreatedAt = new DateTime(2026, 8, 6), ConfirmedAt = new DateTime(2026, 8, 6)
+            });
+            operations.OperationLines.Add(new OperationLine
+            {
+                Id = Guid.NewGuid(), OperationId = returnId, SkuId = siblingSkuId, ProductNameSnapshot = "Horizon Clear -0.75",
+                SkuCodeSnapshot = "SIBLING-SKU", Section = "Main", Quantity = 8, EntryMode = "Pieces",
+                LotNumber = "SIBLING-LOT", ExpiryDate = expiry
+            });
+            operations.MerchantExpiryRecalls.AddRange(
+                new MerchantExpiryRecall
+                {
+                    Id = Guid.NewGuid(), MerchantId = seed.MerchantId, SkuId = existingSkuId, LotNumber = "LEGACY-A", ExpiryDate = expiry,
+                    Status = "Completed", SoldQuantity = 1, ReturnedQuantity = 1, ResolutionNote = "Legacy resolution A", NoStockApprovalNote = "Legacy approval A", CreatedAt = new DateTime(2026, 8, 1), UpdatedAt = new DateTime(2026, 8, 2)
+                },
+                new MerchantExpiryRecall
+                {
+                    Id = Guid.NewGuid(), MerchantId = seed.MerchantId, SkuId = noHistorySkuId, LotNumber = "NO-HISTORY-LOT", ExpiryDate = expiry,
+                    Status = "NoStock", SoldQuantity = 0, ReturnedQuantity = 0, ResolutionNote = "Legacy resolution B", NoStockApprovalNote = "Legacy approval B", CreatedAt = new DateTime(2026, 8, 1), UpdatedAt = new DateTime(2026, 8, 3)
+                });
+            await catalog.SaveChangesAsync();
+            await operations.SaveChangesAsync();
+        }
+
+        using var client = _factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.ReportsRead);
+        using var response = await client.GetAsync("/api/v1/reports/merchant-expiry-recalls");
+        var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var row = payload.GetProperty("items").EnumerateArray().Single();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("NoStock", row.GetProperty("status").GetString());
+        Assert.Contains(row.GetProperty("skus").EnumerateArray(), sku => sku.GetProperty("skuId").GetGuid() == siblingSkuId &&
+            sku.GetProperty("returnedPhysicalPieces").GetInt32() == 8 && sku.GetProperty("remainingPhysicalPieces").GetInt32() == 0);
+        Assert.Equal(10, row.GetProperty("soldPhysicalPieces").GetInt32());
+        Assert.Equal(8, row.GetProperty("returnedPhysicalPieces").GetInt32());
+        Assert.Equal(2, row.GetProperty("remainingPhysicalPieces").GetInt32());
+        Assert.Contains("Legacy resolution A", row.GetProperty("resolutionNote").GetString());
+        Assert.Contains("Legacy resolution B", row.GetProperty("resolutionNote").GetString());
+        Assert.Contains("Legacy approval A", row.GetProperty("noStockApprovalNote").GetString());
+        Assert.Contains("Legacy approval B", row.GetProperty("noStockApprovalNote").GetString());
     }
 
     [Fact]
@@ -81,12 +215,12 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
         Assert.Equal(HttpStatusCode.Forbidden, missingPermission.StatusCode);
 
         client.AuthorizeAs(LenseeRoles.Accountant, LenseePermissions.ReportsRead);
-        using var accountantStock = await client.GetAsync("/api/v1/reports/stock/export?format=xlsx&language=en");
+        using var accountantStock = await client.GetAsync("/api/v1/reports/stock/export?format=xlsx&language=en&groupingLevel=product");
         Assert.Equal(HttpStatusCode.Forbidden, accountantStock.StatusCode);
 
         client.AuthorizeAsAtLocation(LenseeRoles.WarehouseClerk, seed.LocationId, LenseePermissions.ReportsRead);
-        using var foreignLocation = await client.GetAsync($"/api/v1/reports/stock/export?format=csv&language=en&locationId={Guid.NewGuid()}");
-        using var scopedLocation = await client.GetAsync("/api/v1/reports/stock/export?format=csv&language=en");
+        using var foreignLocation = await client.GetAsync($"/api/v1/reports/stock/export?format=csv&language=en&groupingLevel=product&locationId={Guid.NewGuid()}");
+        using var scopedLocation = await client.GetAsync("/api/v1/reports/stock/export?format=csv&language=en&groupingLevel=product");
         Assert.Equal(HttpStatusCode.Forbidden, foreignLocation.StatusCode);
         Assert.Equal(HttpStatusCode.OK, scopedLocation.StatusCode);
     }
@@ -101,27 +235,30 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
 
         var expectations = new[]
         {
-            (Path: "/api/v1/reports/operations/export?format=pdf&language=bi", Mime: "application/pdf", Extension: ".pdf"),
-            (Path: "/api/v1/reports/operations/export?format=xlsx&language=ar", Mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Extension: ".xlsx"),
-            (Path: "/api/v1/reports/operations/export?format=csv&language=en", Mime: "text/csv", Extension: ".csv"),
-            (Path: $"/api/v1/documents/supply-landed-cost/{seed.ShipmentId}?format=xlsx&language=bi", Mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Extension: ".xlsx")
+            (Path: "/api/v1/reports/operations/export?format=pdf&language=bi&groupingLevel=product", Mime: "application/pdf", Extension: ".pdf"),
+            (Path: "/api/v1/reports/operations/export?format=xlsx&language=ar&groupingLevel=skuBatch", Mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Extension: ".xlsx"),
+            (Path: "/api/v1/reports/operations/export?format=csv&language=en&groupingLevel=sku", Mime: "text/csv", Extension: ".csv"),
+            (Path: "/api/v1/reports/merchant-expiry-recalls/export?format=csv&language=en&groupingLevel=productBatch", Mime: "text/csv", Extension: ".csv"),
+            (Path: $"/api/v1/documents/supply-landed-cost/{seed.ShipmentId}?format=xlsx&language=bi&groupingLevel=product", Mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Extension: ".xlsx")
         };
 
         foreach (var expectation in expectations)
         {
             using var response = await client.GetAsync(expectation.Path);
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.True(response.StatusCode == HttpStatusCode.OK, $"{expectation.Path}: {await response.Content.ReadAsStringAsync()}");
             Assert.Equal(expectation.Mime, response.Content.Headers.ContentType?.MediaType);
             Assert.EndsWith(expectation.Extension, response.Content.Headers.ContentDisposition?.FileNameStar ?? response.Content.Headers.ContentDisposition?.FileName, StringComparison.OrdinalIgnoreCase);
             Assert.True((await response.Content.ReadAsByteArrayAsync()).Length > 20);
         }
 
-        using var badLanguage = await client.GetAsync("/api/v1/reports/operations/export?format=pdf&language=fr");
-        using var badFormat = await client.GetAsync($"/api/v1/documents/operation-bill/{seed.OperationId}?format=csv&language=en");
+        using var missingGrouping = await client.GetAsync("/api/v1/reports/operations/export?format=pdf&language=en");
+        using var badLanguage = await client.GetAsync("/api/v1/reports/operations/export?format=pdf&language=fr&groupingLevel=product");
+        using var badFormat = await client.GetAsync($"/api/v1/documents/operation-bill/{seed.OperationId}?format=csv&language=en&groupingLevel=product");
         using var missingKey = await client.GetAsync($"/api/v1/documents/not-a-document/{seed.OperationId}?format=pdf&language=en");
-        using var badOperationType = await client.GetAsync("/api/v1/reports/operations/export?format=csv&operationType=Invented");
-        using var badSupplyStatus = await client.GetAsync("/api/v1/reports/supply/export?format=xlsx&status=Invented");
+        using var badOperationType = await client.GetAsync("/api/v1/reports/operations/export?format=csv&operationType=Invented&groupingLevel=product");
+        using var badSupplyStatus = await client.GetAsync("/api/v1/reports/supply/export?format=xlsx&status=Invented&groupingLevel=product");
 
+        Assert.Equal(HttpStatusCode.BadRequest, missingGrouping.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, badLanguage.StatusCode);
         Assert.Equal("application/problem+json", badLanguage.Content.Headers.ContentType?.MediaType);
         Assert.Equal(HttpStatusCode.BadRequest, badFormat.StatusCode);
@@ -169,11 +306,11 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
         using var client = factory.CreateClient();
         client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.ReportsRead);
 
-        using var response = await client.GetAsync("/api/v1/reports/operations/export?format=xlsx&language=en");
+        using var response = await client.GetAsync("/api/v1/reports/operations/export?format=xlsx&language=en&groupingLevel=product");
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var problem = await response.Content.ReadAsStringAsync();
-        Assert.Contains("more than 1 rows", problem, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("more than 1 source rows", problem, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -201,12 +338,12 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
         using var invalidSort = await client.GetAsync("/api/v1/reports/operations?sortBy=not-a-field");
         Assert.Equal(HttpStatusCode.BadRequest, invalidSort.StatusCode);
 
-        using var export = await client.GetAsync("/api/v1/reports/operations/export?format=csv&language=en");
+        using var export = await client.GetAsync("/api/v1/reports/operations/export?format=csv&language=en&groupingLevel=sku");
         Assert.Equal(HttpStatusCode.OK, export.StatusCode);
         var csv = await export.Content.ReadAsStringAsync();
         Assert.True(csv.Split('\n').Length >= 3);
 
-        using var pageOnlyExport = await client.GetAsync("/api/v1/reports/operations/export?format=csv&language=en&scope=page&page=1&pageSize=1");
+        using var pageOnlyExport = await client.GetAsync("/api/v1/reports/operations/export?format=csv&language=en&groupingLevel=sku&scope=page&page=1&pageSize=1");
         Assert.Equal(HttpStatusCode.OK, pageOnlyExport.StatusCode);
         var pageOnlyCsv = await pageOnlyExport.Content.ReadAsStringAsync();
         Assert.Equal(2, pageOnlyCsv.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
@@ -215,23 +352,57 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
     [Fact]
     public async Task StockExport_AllScopeIncludesRowsBeyondTheInteractivePageLimit()
     {
+        await _factory.ResetAsync();
         await _factory.SeedStockRowsAsync(101);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var inventory = scope.ServiceProvider.GetRequiredService<InventoryDbContext>();
+            var catalog = scope.ServiceProvider.GetRequiredService<CatalogDbContext>();
+            var repeatedSkuId = await catalog.Skus.Where(value => value.SkuCode == "ALL-ROWS-000").Select(value => value.Id).SingleAsync();
+            var secondLocationId = Guid.NewGuid();
+            inventory.Locations.Add(new Location { Id = secondLocationId, Name = "Secondary QA Location", LocationType = "Warehouse", IsActive = true });
+            inventory.StockBalances.Add(new StockBalance
+            {
+                Id = Guid.NewGuid(), LocationId = secondLocationId, SkuId = repeatedSkuId,
+                AvailableQty = 7, TargetQty = 7, LastUpdated = DateTime.UtcNow
+            });
+            await inventory.SaveChangesAsync();
+        }
+
         using var client = _factory.CreateClient();
         client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.ReportsRead);
 
-        using var export = await client.GetAsync("/api/v1/reports/stock/export?format=csv&language=en&scope=all");
-        var csv = await export.Content.ReadAsStringAsync();
+        var skuCsv = string.Empty;
+        foreach (var level in new[] { "product", "productBatch", "sku", "skuBatch" })
+        {
+            using var export = await client.GetAsync($"/api/v1/reports/stock/export?format=csv&language=en&groupingLevel={level}&scope=all");
+            var csv = await export.Content.ReadAsStringAsync();
+            if (level == "sku") skuCsv = csv;
+            var header = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries)[0].TrimStart('\uFEFF');
+
+            Assert.Equal(HttpStatusCode.OK, export.StatusCode);
+            Assert.StartsWith("\"Location\",\"Product\"", header, StringComparison.Ordinal);
+            Assert.DoesNotContain("Lot number", header, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("\"All rows export warehouse\"", csv, StringComparison.Ordinal);
+            Assert.Contains("\"Secondary QA Location\"", csv, StringComparison.Ordinal);
+            if (level == "sku")
+            {
+                var repeatedSkuRows = csv.Split('\n').Where(line => line.Contains("ALL-ROWS-000", StringComparison.Ordinal)).ToArray();
+                Assert.Equal(2, repeatedSkuRows.Length);
+                Assert.Contains(repeatedSkuRows, line => line.StartsWith("\"All rows export warehouse\"", StringComparison.Ordinal) && line.Contains("\"1\"", StringComparison.Ordinal));
+                Assert.Contains(repeatedSkuRows, line => line.StartsWith("\"Secondary QA Location\"", StringComparison.Ordinal) && line.Contains("\"7\"", StringComparison.Ordinal));
+            }
+        }
 
         using var interactive = await client.GetAsync("/api/v1/reports/stock?page=1&pageSize=1000");
         var interactivePage = await interactive.Content.ReadFromJsonAsync<JsonElement>();
 
-        Assert.Equal(HttpStatusCode.OK, export.StatusCode);
         Assert.Equal(HttpStatusCode.OK, interactive.StatusCode);
         Assert.Equal(100, interactivePage.GetProperty("pageSize").GetInt32());
         Assert.Equal(100, interactivePage.GetProperty("items").GetArrayLength());
         for (var index = 0; index < 101; index++)
         {
-            Assert.Contains($"ALL-ROWS-{index:D3}", csv, StringComparison.Ordinal);
+            Assert.Contains($"ALL-ROWS-{index:D3}", skuCsv, StringComparison.Ordinal);
         }
     }
 
@@ -245,22 +416,23 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
 
         var paths = new[]
         {
-            $"/api/v1/reports/operations/{seed.OperationId}/bill.pdf",
+            $"/api/v1/reports/operations/{seed.OperationId}/bill.pdf?format=pdf&groupingLevel=skuBatch",
             $"/api/v1/reports/payments/{seed.PaymentId}/receipt.pdf",
             $"/api/v1/reports/payments/{seed.CashPaymentId}/cash-receipt.pdf",
-            $"/api/v1/reports/supply/{seed.ShipmentId}/landed-cost.pdf",
+            $"/api/v1/reports/supply/{seed.ShipmentId}/landed-cost.pdf?format=pdf&groupingLevel=product",
             $"/api/v1/reports/merchants/{seed.MerchantId}/statement.pdf",
-            $"/api/v1/reports/stocktakes/{seed.StocktakeId}/summary.pdf"
+            $"/api/v1/reports/stocktakes/{seed.StocktakeId}/summary.pdf?format=pdf&groupingLevel=sku"
         };
 
         foreach (var path in paths)
         {
             foreach (var language in new[] { "en", "ar" })
             {
-                using var response = await client.GetAsync($"{path}?language={language}");
+                var separator = path.Contains('?', StringComparison.Ordinal) ? '&' : '?';
+                using var response = await client.GetAsync($"{path}{separator}language={language}");
                 var pdf = await response.Content.ReadAsByteArrayAsync();
 
-                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                Assert.True(response.StatusCode == HttpStatusCode.OK, $"{path}: {await response.Content.ReadAsStringAsync()}");
                 Assert.Equal("application/pdf", response.Content.Headers.ContentType?.MediaType);
                 Assert.True(pdf.Length > 1_000);
                 Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(pdf, 0, 4));
@@ -268,6 +440,220 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
         }
 
         Assert.Equal(12, await _factory.CountExportLogsAsync());
+    }
+
+    [Fact]
+    public async Task SupplyLandedCostExport_ShowsUnavailableWhenSupplierAndImportCostsAreMissing()
+    {
+        await _factory.ResetAsync();
+        var seed = await _factory.SeedPrintableDocumentsAsync();
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var operations = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+            var shipment = await operations.SupplyShipments
+                .Include(value => value.Lines)
+                .Include(value => value.Costs)
+                .SingleAsync(value => value.Id == seed.ShipmentId);
+            shipment.ShipmentDate = new DateTime(2026, 8, 5, 10, 30, 0, DateTimeKind.Utc);
+            shipment.ProductSubtotal = 0m;
+            shipment.CostSubtotal = 0m;
+            shipment.LandedTotal = 0m;
+            foreach (var line in shipment.Lines)
+            {
+                line.UnitPrice = null;
+                line.LineSubtotal = 0m;
+                line.AllocatedCost = 0m;
+                line.LandedUnitCost = 0m;
+            }
+            operations.SupplyShipmentCosts.RemoveRange(shipment.Costs);
+            await operations.SaveChangesAsync();
+        }
+
+        using var client = _factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.ReportsRead);
+        foreach (var path in new[]
+        {
+            $"/api/v1/documents/supply-landed-cost/{seed.ShipmentId}?format=xlsx&language=en&groupingLevel=skuBatch",
+            "/api/v1/reports/supply/export?format=xlsx&language=en&groupingLevel=skuBatch&from=2026-08-05T00:00:00Z&to=2026-08-06T00:00:00Z"
+        })
+        {
+            using var response = await client.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            await using var stream = await response.Content.ReadAsStreamAsync();
+            using var workbook = new ZipArchive(stream, ZipArchiveMode.Read);
+            var workbookText = string.Join("\n", workbook.Entries
+                .Where(entry => entry.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                .Select(entry =>
+                {
+                    using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
+                    return reader.ReadToEnd();
+                }));
+
+            Assert.Contains("Supplier product subtotal", workbookText);
+            Assert.Contains("Import cost total", workbookText);
+            Assert.Contains("Landed cost total", workbookText);
+            Assert.Contains("Cost unavailable", workbookText);
+            Assert.Contains("CLR-HZ-075", workbookText);
+            Assert.DoesNotContain("Products</t>", workbookText, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public async Task SupplyLandedCostExport_KeepsShipmentImportTotalWhenLinePricesAreMissing()
+    {
+        await _factory.ResetAsync();
+        var seed = await _factory.SeedPrintableDocumentsAsync();
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var operations = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+            var shipment = await operations.SupplyShipments
+                .Include(value => value.Lines)
+                .Include(value => value.Costs)
+                .SingleAsync(value => value.Id == seed.ShipmentId);
+            shipment.ShipmentDate = new DateTime(2026, 8, 6, 10, 30, 0, DateTimeKind.Utc);
+            shipment.ProductSubtotal = 0m;
+            shipment.CostSubtotal = 777.25m;
+            shipment.LandedTotal = 777.25m;
+            foreach (var line in shipment.Lines)
+            {
+                line.UnitPrice = null;
+                line.LineSubtotal = 0m;
+                line.AllocatedCost = 0m;
+                line.LandedUnitCost = 0m;
+            }
+            operations.SupplyShipmentCosts.RemoveRange(shipment.Costs);
+            operations.SupplyShipmentCosts.Add(new SupplyShipmentCost
+            {
+                Id = Guid.NewGuid(),
+                ShipmentId = shipment.Id,
+                CostType = "Freight",
+                Description = "Recorded shipment freight",
+                Amount = 777.25m
+            });
+            await operations.SaveChangesAsync();
+        }
+
+        using var client = _factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.ReportsRead);
+        using (var reportResponse = await client.GetAsync("/api/v1/reports/supply?pageSize=50"))
+        {
+            Assert.Equal(HttpStatusCode.OK, reportResponse.StatusCode);
+            using var report = JsonDocument.Parse(await reportResponse.Content.ReadAsStringAsync());
+            var row = report.RootElement.GetProperty("items").EnumerateArray()
+                .Single(item => item.GetProperty("id").GetGuid() == seed.ShipmentId);
+            Assert.Equal(777.25m, row.GetProperty("costSubtotal").GetDecimal());
+            Assert.True(row.GetProperty("hasImportCosts").GetBoolean());
+            Assert.All(row.GetProperty("items").EnumerateArray(), item => Assert.Equal(JsonValueKind.Null, item.GetProperty("importCostTotal").ValueKind));
+        }
+        foreach (var path in new[]
+        {
+            $"/api/v1/documents/supply-landed-cost/{seed.ShipmentId}?format=xlsx&language=en&groupingLevel=skuBatch",
+            "/api/v1/reports/supply/export?format=xlsx&language=en&groupingLevel=skuBatch&from=2026-08-06T00:00:00Z&to=2026-08-07T00:00:00Z"
+        })
+        {
+            using var response = await client.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            await using var stream = await response.Content.ReadAsStreamAsync();
+            using var workbook = new ZipArchive(stream, ZipArchiveMode.Read);
+            var workbookText = string.Join("\n", workbook.Entries
+                .Where(entry => entry.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                .Select(entry =>
+                {
+                    using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
+                    return reader.ReadToEnd();
+                }));
+
+            Assert.Contains("Import cost total", workbookText);
+            Assert.True(workbookText.Contains("777.25", StringComparison.Ordinal), path);
+            Assert.Contains("Allocated import cost", workbookText);
+            Assert.Contains("Landed cost total", workbookText);
+            Assert.Contains("Cost unavailable", workbookText);
+        }
+    }
+
+    [Theory]
+    [InlineData("Return", "Confirmed", "PendingAdminReview", "Settled", "Settled", 0)]
+    [InlineData("RetailSale", "FailedDelivery", "PendingAccountant", "Settled", "RefundSettled", 0)]
+    [InlineData("RetailSale", "FailedDelivery", "PendingAccountant", null, "FailedDelivery", 0)]
+    [InlineData("RetailSale", "FailedDelivery", "Cancelled", null, "Cancelled", 0)]
+    [InlineData("RetailSale", "FailedDelivery", "PendingAccountant", "Held", null, 0)]
+    [InlineData("RetailSale", "Completed", "PendingAccountant", "Cancelled", null, 900)]
+    public async Task PaymentReportAndHistory_ResolveOnlySupportedCollectionStates(
+        string operationType, string operationStatus, string logStatus, string? entitlementStatus,
+        string? resolvedState, int remaining)
+    {
+        var operationId = Guid.NewGuid();
+        var operationNumber = $"OP-{operationId:N}";
+        var reference = $"PAY-{operationId:N}";
+        using var scope = _factory.Services.CreateScope();
+        var operations = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+        var payments = scope.ServiceProvider.GetRequiredService<PaymentsDbContext>();
+        operations.OperationLogs.Add(new OperationLog
+        {
+            Id = operationId, OperationNumber = operationNumber, OperationType = operationType,
+            Status = operationStatus, CreatedAt = DateTime.UtcNow,
+            DeliveryFee = operationStatus == "FailedDelivery" ? 80m : 0m,
+            CodCharge = operationStatus == "FailedDelivery" ? 20m : 0m
+        });
+        payments.MainPaymentLogs.Add(new MainPaymentLog
+        {
+            Id = Guid.NewGuid(), OperationId = operationId, Reference = reference,
+            Status = logStatus, PaymentMethod = "BankTransfer", TotalAmount = 900m,
+            InitializedAt = DateTime.UtcNow, LastModifiedAt = DateTime.UtcNow
+        });
+        if (entitlementStatus is not null)
+        {
+            var entitlementId = Guid.NewGuid();
+            var openClaim = entitlementStatus == "Held";
+            payments.ReturnEntitlements.Add(new ReturnEntitlement
+            {
+                Id = entitlementId, ReturnOperationId = operationId, BeneficiaryKind = "Anonymous",
+                Status = entitlementStatus, NormalAmount = 900m, CreatedAt = DateTime.UtcNow,
+                SettledAmount = entitlementStatus == "Settled" ? 900m : openClaim ? 200m : 0m,
+                SourceSettledAmount = entitlementStatus == "Settled" ? 900m : openClaim ? 200m : 0m,
+                ReservedAmount = openClaim ? 300m : 0m,
+                ReservedScope = openClaim ? "SourceOperation" : null
+            });
+            if (openClaim)
+            {
+                payments.ReturnEntitlementWaivers.AddRange(
+                    new ReturnEntitlementWaiver { Id = Guid.NewGuid(), ReturnEntitlementId = entitlementId, Scope = "SourceOperation", Status = "Approved", Amount = 50m, Reason = "Approved waiver" },
+                    new ReturnEntitlementWaiver { Id = Guid.NewGuid(), ReturnEntitlementId = entitlementId, Scope = "SourceOperation", Status = "PendingReview", Amount = 25m, Reason = "Pending waiver" });
+            }
+        }
+        if (operationType == "Return")
+        {
+            payments.CashRecords.Add(new CashRecord
+            {
+                Id = Guid.NewGuid(), OperationId = operationId, Reference = $"REF-{operationId:N}",
+                PaymentType = "CashRefund", Status = "Completed", Amount = 900m, PaymentDate = DateTime.UtcNow
+            });
+        }
+        await operations.SaveChangesAsync();
+        await payments.SaveChangesAsync();
+
+        using var client = _factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.PaymentsRead, LenseePermissions.ReportsRead);
+        var report = await client.GetFromJsonAsync<JsonElement>($"/api/v1/reports/payments?search={operationNumber}");
+        var row = Assert.Single(report.GetProperty("items").EnumerateArray());
+        Assert.Equal(logStatus, row.GetProperty("status").GetString());
+        Assert.Equal(resolvedState ?? (entitlementStatus is null or "Cancelled" ? "Outstanding" : "ReviewPending"), row.GetProperty("settlementStatus").GetString());
+        Assert.Equal((decimal)remaining, row.GetProperty("remainingAmount").GetDecimal());
+        if (operationStatus == "FailedDelivery")
+        {
+            Assert.Equal(80m, row.GetProperty("quotedDeliveryFee").GetDecimal());
+            Assert.Equal(20m, row.GetProperty("quotedCodCharge").GetDecimal());
+        }
+        if (entitlementStatus == "Held")
+        {
+            Assert.Equal(650m, row.GetProperty("returnSettlementRemaining").GetDecimal());
+            Assert.Equal(0m, row.GetProperty("refundDue").GetDecimal());
+        }
+
+        var history = await client.GetFromJsonAsync<JsonElement>("/api/v1/payments/history-records?pageSize=200");
+        var historyRow = Assert.Single(history.GetProperty("items").EnumerateArray(),
+            value => value.GetProperty("recordReference").GetString() == reference);
+        Assert.Equal(resolvedState ?? logStatus, historyRow.GetProperty("latestStatus").GetString());
     }
 
     [Fact]
@@ -470,7 +856,8 @@ public class ReportsEndpointFactory : WebApplicationFactory<Program>
             {
                 Id = paymentId,
                 OperationId = operationId,
-                MerchantId = merchantId,
+                MerchantId = null,
+                Scope = "OtherPayments",
                 TotalAmount = 3750m,
                 AmountPaid = 2500m,
                 PaymentMethod = "BankTransfer",
@@ -485,7 +872,8 @@ public class ReportsEndpointFactory : WebApplicationFactory<Program>
             {
                 Id = cashPaymentId,
                 OperationId = operationId,
-                MerchantId = merchantId,
+                MerchantId = null,
+                Scope = "OtherPayments",
                 TotalAmount = 3750m,
                 AmountPaid = 1250m,
                 PaymentMethod = "CashHandToHand",

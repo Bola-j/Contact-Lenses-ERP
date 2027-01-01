@@ -1,0 +1,42 @@
+name: lensee-${LENSEE_QA_STACK_ID:-admin-cert}
+services:
+  db:
+    container_name: lensee_${LENSEE_QA_STACK_ID:-admin-cert}_db
+    environment:
+      POSTGRES_PASSWORD: ${LENSEE_QA_DB_PASSWORD}
+    ports: !override
+      - "127.0.0.1:${LENSEE_QA_DB_PORT:-59181}:5432"
+    volumes: !override
+      - merchant_cert_pgdata:/var/lib/postgresql/data
+  lensee.host:
+    container_name: lensee_${LENSEE_QA_STACK_ID:-admin-cert}_api
+    ports: !override
+      - "127.0.0.1:${LENSEE_QA_API_PORT:-56000}:8080"
+    environment:
+      ConnectionStrings__DefaultConnection: Host=db;Port=5432;Database=lensee_e2e;Username=lensee_e2e_user;Password=${LENSEE_QA_DB_PASSWORD};Maximum Pool Size=20
+      Jwt__Secret: ${LENSEE_QA_JWT_SECRET}
+      Cors__AllowedOrigins__0: http://127.0.0.1:${LENSEE_QA_FRONTEND_PORT:-54001}
+      Cors__AllowedOrigins__1: http://localhost:${LENSEE_QA_FRONTEND_PORT:-54001}
+    volumes: !override
+      - merchant_cert_keys:/home/app/.aspnet/DataProtection-Keys
+  migrator:
+    container_name: lensee_${LENSEE_QA_STACK_ID:-admin-cert}_migrator
+    environment:
+      ConnectionStrings__DefaultConnection: Host=db;Port=5432;Database=lensee_e2e;Username=lensee_e2e_user;Password=${LENSEE_QA_DB_PASSWORD}
+      Jwt__Secret: ${LENSEE_QA_JWT_SECRET}
+    volumes: !override
+      - merchant_cert_keys:/home/app/.aspnet/DataProtection-Keys
+  frontend:
+    container_name: lensee_${LENSEE_QA_STACK_ID:-admin-cert}_web
+    ports: !override
+      - "127.0.0.1:${LENSEE_QA_FRONTEND_PORT:-54001}:80"
+    environment:
+      FRONTEND_API_BASE_URL: http://127.0.0.1:${LENSEE_QA_API_PORT:-56000}
+networks:
+  default:
+    name: lensee-${LENSEE_QA_STACK_ID:-admin-cert}-network
+volumes:
+  merchant_cert_pgdata:
+    name: lensee-${LENSEE_QA_STACK_ID:-admin-cert}-pgdata
+  merchant_cert_keys:
+    name: lensee-${LENSEE_QA_STACK_ID:-admin-cert}-keys

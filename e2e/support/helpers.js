@@ -109,12 +109,9 @@ async function waitForRouteReady(page, route) {
   }
 
   if (path === "/payments") {
-    // The payment workspace opens on the MerchantAccount panel. OtherPayments
-    // and history are intentionally hidden until their segmented tab is chosen.
-    await expect.poll(async () =>
-      Number(await page.locator("#merchant-payment-rows").isVisible().catch(() => false)) +
-      Number(await page.locator("#payment-rows").isVisible().catch(() => false))
-    ).toBeGreaterThan(0);
+    // The default Merchant account panel is valid before a merchant is chosen,
+    // so readiness is the visible payment navigation, not a data table.
+    await expect(page.locator('[data-payment-view="merchant"], [data-payment-view="other"]').first()).toBeVisible();
   }
 }
 
@@ -293,7 +290,7 @@ async function createSupplyReceipt(page, options) {
   const row = page.locator(".supply-line-row").first();
   await selectSupplyLineSku(row, options.skuText);
   await row.locator(".supply-line-qty").fill(options.quantity || "1");
-  if (options.lot) await row.locator(".supply-line-lot").fill(options.lot);
+  // Lot identity is assigned during receipt confirmation, not on the supplier-order line.
   if (options.expiry) await row.locator(".supply-line-expiry").fill(options.expiry);
   const expiryInput = row.locator(".supply-line-expiry");
   const expiryValidity = await expiryInput.evaluate((input) => ({ valid: input.validity.valid, message: input.validationMessage, value: input.value }));
@@ -316,7 +313,6 @@ async function createSupplyReceipt(page, options) {
   await expect(page.locator("#supply-detail")).toContainText(/Arrived/i);
   await page.locator("#supply-start-receiving").click();
   const receivingRow = page.locator("[data-supply-receiving-lines] tr").first();
-  await receivingRow.locator("[data-supply-receipt-lot]").fill(options.lot || "E2E-LOT");
   await receivingRow.locator("[data-supply-receipt-expiry]").fill(options.expiry || "2031-06-01");
   await receivingRow.locator("[data-supply-receipt-quantity]").fill(options.quantity || "1");
   await page.locator("#supply-confirm-receiving").click();
@@ -336,8 +332,14 @@ async function selectSupplyLineSku(row, textOrRegex) {
   await expect(results).toBeVisible();
   const availableResults = results.locator(".op-line-search-result:not([disabled])");
   await expect(availableResults.first()).toBeVisible({ timeout: 25_000 });
-  const result = availableResults.filter({ hasText: textOrRegex }).first();
-  await expect(result, `Expected supply SKU search result matching ${String(textOrRegex)}`).toBeVisible({ timeout: 25_000 });
+  // Supply/operation result buttons intentionally present the canonical SKU
+  // code only. The search query may use a product name, but the rendered
+  // result does not repeat that product-name text, so filtering the button by
+  // the original query makes a valid result appear missing.
+  const matchingResult = availableResults.filter({ hasText: textOrRegex }).first();
+  const result = await matchingResult.count() ? matchingResult
+    : await availableResults.count() === 1 ? availableResults.first() : null;
+  expect(result, `Expected a uniquely searchable supply SKU for ${String(textOrRegex)}`).not.toBeNull();
   await result.click();
   await expect(hiddenSku).not.toHaveValue("");
 }
@@ -503,12 +505,19 @@ async function selectOperationLineSku(row, textOrRegex) {
   const results = row.locator(".op-line-search-results");
   await expect(search).toBeVisible();
   const query = textOrRegex instanceof RegExp ? textOrRegex.source.replace(/\\/g, "") : String(textOrRegex);
-  await search.fill(query);
-  await expect(results).toBeVisible();
   const availableResults = results.locator(".op-line-search-result:not([disabled])");
-  await expect(availableResults.first()).toBeVisible({ timeout: 25_000 });
-  const result = availableResults.filter({ hasText: textOrRegex }).first();
-  await expect(result, `Expected operation SKU search result matching ${String(textOrRegex)}`).toBeVisible({ timeout: 25_000 });
+  // A merchant or operation change can replace the row during search.
+  await expect(async () => {
+    await search.fill(query);
+    await expect(availableResults.first()).toBeVisible({ timeout: 3_000 });
+  }).toPass({ timeout: 25_000 });
+  const matchingResults = availableResults.filter({ hasText: textOrRegex });
+  const result = await matchingResults.count() > 0
+    ? matchingResults.first()
+    : await availableResults.count() === 1
+      ? availableResults.first()
+      : null;
+  expect(result, `Expected a uniquely searchable SKU for ${String(textOrRegex)}; result buttons show SKU codes`).not.toBeNull();
   await result.click();
   await expect(hiddenSku).not.toHaveValue("");
   await expect(row.locator(".op-line-resolved")).toContainText(/Resolved SKU/i);
@@ -547,7 +556,11 @@ async function runLatestOperationAction(page, operationType, labelRegex, operati
     response.request().method() === "POST", { timeout: 30_000 });
   await row.getByRole("button", { name: labelRegex }).click();
   const confirm = page.locator('[role="alertdialog"] [data-dialog-confirm]').last();
-  if (await confirm.isVisible().catch(() => false)) await confirm.click();
+  const next = await Promise.race([
+    confirm.waitFor({ state: "visible", timeout: 30_000 }).then(() => "dialog"),
+    responsePromise.then(() => "response")
+  ]);
+  if (next === "dialog") await confirm.click();
   await responsePromise;
 }
 
@@ -605,7 +618,9 @@ async function createChangeDraft(page, data, source = null) {
   ]);
   if (sourcePatch) await page.unroute("**/api/v1/operations", sourcePatch);
   if (!response.ok()) throw new Error(`Change draft create failed with ${response.status()}: ${await response.text()}`);
-  await expect(page.locator("#operation-rows")).toContainText("Change");
+  const created = await response.json();
+  await expect(page.locator("#operation-rows")).toContainText(created.operationNumber);
+  return created;
 }
 
 async function getAuth(page) {

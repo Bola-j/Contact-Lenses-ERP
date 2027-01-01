@@ -811,6 +811,7 @@ Use this guidance when polishing the remaining app sections. The current Stock w
 - Keep the current font stack and font behavior. Do not add, import, or substitute fonts.
 - Follow the existing Lensee palette and tokens in `frontend/styles.css`: dark navy navigation, slate-blue primary actions, warm gold stock accents, white and cool gray-blue surfaces, and the existing ink, muted, border, success, warning, and danger colors.
 - Improve hierarchy with readable contrast, consistent spacing, clear grouping, and visible borders. Distinguish page headings, section headings, form groups, tables, status badges, and secondary information without making the screens noisy.
+- Give heading groups generous breathing room across the app: keep about 8px between a section title and its supporting copy, and about 20px between that group and the next content. Page introductions use about 12px between title and description. Apply the spacing in both English and Arabic with logical CSS properties; keep control-only or metadata-only headers compact.
 - Prefer existing CSS variables and shared components. Scope section-specific selectors to that section; avoid broad overrides that unexpectedly change other pages.
 - Keep borders and shadows restrained and consistent with the Stock workspace. Use color together with text, shape, or icon cues so status meaning does not depend on color alone.
 - Keep transitions short and purposeful. Respect `prefers-reduced-motion`; never make animation necessary to understand or complete an action.

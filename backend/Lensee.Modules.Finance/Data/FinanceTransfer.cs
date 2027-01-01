@@ -3,6 +3,7 @@ namespace Lensee.Modules.Finance.Data;
 public sealed class FinanceTransfer
 {
     public Guid Id { get; set; }
+    public string Reference { get; set; } = null!;
     public Guid ClientRequestId { get; set; }
     public Guid SourceAccountId { get; set; }
     public Guid DestinationAccountId { get; set; }

@@ -114,8 +114,13 @@ public partial class OperationsDbContext : DbContext
             entity.HasIndex(e => new { e.MerchantId, e.SkuId, e.LotNumber, e.ExpiryDate }, "uq_merchant_expiry_recall_batch").IsUnique();
             entity.HasIndex(e => new { e.Status, e.ExpiryDate }, "idx_merchant_expiry_recall_status_expiry");
             entity.HasIndex(e => e.MerchantId, "idx_merchant_expiry_recall_merchant");
+            entity.HasIndex(e => e.Reference, "ux_merchant_expiry_recalls_reference").IsUnique();
 
             entity.Property(e => e.Id).HasDefaultValueSql("uuid_generate_v4()").HasColumnName("id");
+            entity.Property(e => e.Reference)
+                .HasMaxLength(24)
+                .HasColumnName("reference")
+                .ValueGeneratedOnAdd();
             entity.Property(e => e.MerchantId).HasColumnName("merchant_id");
             entity.Property(e => e.SkuId).HasColumnName("sku_id");
             entity.Property(e => e.LotNumber).HasMaxLength(100).HasDefaultValue(string.Empty).HasColumnName("lot_number");
@@ -129,6 +134,11 @@ public partial class OperationsDbContext : DbContext
             entity.Property(e => e.ResolvedAt).HasColumnType("timestamp without time zone").HasColumnName("resolved_at");
             entity.Property(e => e.ResolvedBy).HasColumnName("resolved_by");
             entity.Property(e => e.ResolutionNote).HasMaxLength(1000).HasColumnName("resolution_note");
+            entity.Property(e => e.NoStockApprovalNote).HasMaxLength(1000).HasColumnName("no_stock_approval_note");
+            entity.Property(e => e.NoStockApprovalRequestedBy).HasColumnName("no_stock_approval_requested_by");
+            entity.Property(e => e.NoStockApprovalRequestedAt).HasColumnType("timestamp without time zone").HasColumnName("no_stock_approval_requested_at");
+            entity.Property(e => e.NoStockApprovalApprovedBy).HasColumnName("no_stock_approval_approved_by");
+            entity.Property(e => e.NoStockApprovalApprovedAt).HasColumnType("timestamp without time zone").HasColumnName("no_stock_approval_approved_at");
         });
 
         modelBuilder.Entity<OperationLine>(entity =>
@@ -186,6 +196,12 @@ public partial class OperationsDbContext : DbContext
             entity.Property(e => e.ProductNameSnapshot)
                 .HasMaxLength(255)
                 .HasColumnName("product_name_snapshot");
+            entity.Property(e => e.ProductIdSnapshot).HasColumnName("product_id_snapshot");
+            entity.Property(e => e.ProductTypeSnapshot).HasMaxLength(50).HasColumnName("product_type_snapshot");
+            entity.Property(e => e.ColorNameSnapshot).HasMaxLength(100).HasColumnName("color_name_snapshot");
+            entity.Property(e => e.PowerSignSnapshot).HasMaxLength(5).HasColumnName("power_sign_snapshot");
+            entity.Property(e => e.PowerValueSnapshot).HasPrecision(8, 2).HasColumnName("power_value_snapshot");
+            entity.Property(e => e.SizeSnapshot).HasMaxLength(100).HasColumnName("size_snapshot");
             entity.Property(e => e.Quantity).HasColumnName("quantity");
             entity.Property(e => e.PiecesPerPackSnapshot).HasColumnName("pieces_per_pack_snapshot");
             entity.Property(e => e.RepresentativeNameSnapshot)
@@ -230,7 +246,7 @@ public partial class OperationsDbContext : DbContext
             {
                 table.HasCheckConstraint("chk_operation_source_allocation_quantity", "quantity > 0");
                 table.HasCheckConstraint("chk_operation_source_allocation_entry_mode", "entry_mode in ('Packs','Pieces')");
-                table.HasCheckConstraint("chk_operation_source_allocation_piece_lot", "entry_mode = 'Packs' or source_opened_piece_lot_id is not null");
+                table.HasCheckConstraint("chk_operation_source_allocation_piece_lot", "entry_mode = 'Packs' or source_opened_piece_lot_id is not null or source_batch_id is not null");
             });
             entity.HasKey(value => value.Id);
             entity.HasIndex(value => value.TargetOperationLineId).IsUnique();
@@ -289,7 +305,6 @@ public partial class OperationsDbContext : DbContext
                 table.HasCheckConstraint(
                     "chk_op_status",
                     "status in ('Draft','PendingApproval','Approved','Confirmed','Completed','Reserved','Shipped','Received','Cancelled','Rejected','Dispatched','Delivered','FailedDelivery')");
-                table.HasCheckConstraint("chk_op_financial_closure_status", "financial_closure_status in ('Open','FinanciallyClosed')");
                 table.HasCheckConstraint(
                     "chk_op_payment_method",
                     "payment_method is null or payment_method in ('CashHandToHand','CashTransaction','BankTransfer','Wallet')");
@@ -333,6 +348,7 @@ public partial class OperationsDbContext : DbContext
             entity.Property(e => e.BuyerPhone).HasMaxLength(50).HasColumnName("buyer_phone");
             entity.Property(e => e.DeliveryFee).HasPrecision(18, 4).HasDefaultValue(0).HasColumnName("delivery_fee");
             entity.Property(e => e.CodCharge).HasPrecision(18, 4).HasDefaultValue(0).HasColumnName("cod_charge");
+            entity.Property(e => e.CodChargeDisposition).HasMaxLength(30).HasColumnName("cod_charge_disposition");
             entity.Property(e => e.CodChargeOverrideReason).HasMaxLength(500).HasColumnName("cod_charge_override_reason");
             entity.Property(e => e.BuyerContactVerified).HasDefaultValue(false).HasColumnName("buyer_contact_verified");
             entity.Property(e => e.ExternalPaymentProvider).HasMaxLength(100).HasColumnName("external_payment_provider");
@@ -397,10 +413,6 @@ public partial class OperationsDbContext : DbContext
                 .HasMaxLength(50)
                 .HasDefaultValueSql("'Draft'::character varying")
                 .HasColumnName("status");
-            entity.Property(e => e.FinancialClosureStatus).HasMaxLength(30).HasDefaultValue("Open").HasColumnName("financial_closure_status");
-            entity.Property(e => e.FinancialClosureProposalId).HasColumnName("financial_closure_proposal_id");
-            entity.Property(e => e.FinanciallyClosedBy).HasColumnName("financially_closed_by");
-            entity.Property(e => e.FinanciallyClosedAt).HasColumnType("timestamp without time zone").HasColumnName("financially_closed_at");
             entity.Property(e => e.RecordKind)
                 .HasMaxLength(30)
                 .HasDefaultValue("Standard")
@@ -458,10 +470,12 @@ public partial class OperationsDbContext : DbContext
                 table.HasCheckConstraint("chk_operation_correction_amount", "settlement_amount is null or settlement_amount > 0");
             });
             entity.HasIndex(e => e.OperationId, "idx_operation_corrections_operation");
+            entity.HasIndex(e => e.ProposalNumber, "ux_operation_correction_proposals_number").IsUnique();
             entity.HasIndex(e => e.OperationId, "uq_operation_active_correction")
                 .IsUnique()
                 .HasFilter("(status in ('Draft','PendingReview'))");
             entity.Property(e => e.Id).HasDefaultValueSql("uuid_generate_v4()").HasColumnName("id");
+            entity.Property(e => e.ProposalNumber).HasMaxLength(50).HasColumnName("proposal_number");
             entity.Property(e => e.OperationId).HasColumnName("operation_id");
             entity.Property(e => e.Status).HasMaxLength(30).HasColumnName("status");
             entity.Property(e => e.Reason).HasColumnName("reason");
@@ -701,10 +715,14 @@ public partial class OperationsDbContext : DbContext
             });
 
             entity.HasIndex(e => e.LocationId, "idx_stocktake_location");
+            entity.HasIndex(e => e.SessionNumber, "ux_stocktake_sessions_session_number").IsUnique();
 
             entity.Property(e => e.Id)
                 .HasDefaultValueSql("uuid_generate_v4()")
                 .HasColumnName("id");
+            entity.Property(e => e.SessionNumber)
+                .HasMaxLength(50)
+                .HasColumnName("session_number");
             entity.Property(e => e.ConfirmedAt)
                 .HasColumnType("timestamp without time zone")
                 .HasColumnName("confirmed_at");
@@ -962,4 +980,68 @@ public partial class OperationsDbContext : DbContext
     }
 
     partial void OnModelCreatingPartial(ModelBuilder modelBuilder);
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        AssignCanonicalReferences();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        AssignCanonicalReferences();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void AssignCanonicalReferences()
+    {
+        var now = DateTime.UtcNow;
+        var suffixCounter = 1;
+
+        foreach (var entry in ChangeTracker.Entries<StocktakeSession>()
+                     .Where(e => e.State == EntityState.Added && string.IsNullOrWhiteSpace(e.Entity.SessionNumber)))
+        {
+            var prefix = string.Equals(entry.Entity.Purpose, "SupplyReceiving", StringComparison.OrdinalIgnoreCase)
+                ? "RCV"
+                : "STK";
+            var ts = (entry.Entity.CreatedAt == default ? now : entry.Entity.CreatedAt).ToString("yyyyMMddHHmmss");
+            entry.Entity.SessionNumber = $"{prefix}-{ts}-{Random.Shared.Next(100, 999)}";
+        }
+
+        foreach (var entry in ChangeTracker.Entries<OperationCorrectionProposal>()
+                     .Where(e => e.State == EntityState.Added && string.IsNullOrWhiteSpace(e.Entity.ProposalNumber)))
+        {
+            var ts = (entry.Entity.RequestedAt == default ? now : entry.Entity.RequestedAt).ToString("yyyyMMddHHmmss");
+            entry.Entity.ProposalNumber = $"COR-{ts}-{Random.Shared.Next(100, 999)}";
+        }
+
+        if (!Database.IsRelational())
+        {
+            var pendingRecalls = ChangeTracker.Entries<MerchantExpiryRecall>()
+                .Where(e => e.State == EntityState.Added && string.IsNullOrWhiteSpace(e.Entity.Reference))
+                .ToList();
+            if (pendingRecalls.Count > 0)
+            {
+                var next = MerchantExpiryRecalls.Local
+                    .Select(r => ParseSequentialNumber(r.Reference, "MRC-"))
+                    .DefaultIfEmpty(0L)
+                    .Max();
+                foreach (var entry in pendingRecalls)
+                {
+                    next += suffixCounter;
+                    entry.Entity.Reference = $"MRC-{next:D12}";
+                }
+            }
+        }
+    }
+
+    private static long ParseSequentialNumber(string? value, string prefix)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return 0L;
+        }
+
+        return long.TryParse(value[prefix.Length..], out var parsed) ? parsed : 0L;
+    }
 }

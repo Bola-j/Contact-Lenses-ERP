@@ -23,7 +23,7 @@ public sealed class ClosedXmlDocumentRenderer(
             WriteSheet(workbook, document, null, localizer.Text("Summary", document.Metadata.Language), cancellationToken);
             foreach (var table in document.Tables)
             {
-                WriteSheet(workbook, document, table, table.Title ?? "Data", cancellationToken);
+                WriteSheet(workbook, document, table, table.Title ?? localizer.Text("Data", document.Metadata.Language), cancellationToken);
             }
         }
 
@@ -45,7 +45,7 @@ public sealed class ClosedXmlDocumentRenderer(
         worksheet.Cell(1, 1).Style.Font.FontSize = 16;
         worksheet.Cell(2, 1).Value = document.Header.Title;
         worksheet.Cell(2, 1).Style.Font.Bold = true;
-        worksheet.Cell(3, 1).Value = $"{localizer.Text("GeneratedAt", document.Metadata.Language)}: {document.Metadata.GeneratedAtUtc.ToString("dd/MM/yyyy HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)} UTC";
+        worksheet.Cell(3, 1).Value = $"{localizer.Text("GeneratedAt", document.Metadata.Language)}: {document.Metadata.GeneratedAtUtc.ToString("dd/MM/yyyy HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)}";
 
         var row = 5;
         foreach (var section in document.InfoSections)

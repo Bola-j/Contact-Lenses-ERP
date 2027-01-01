@@ -110,16 +110,15 @@ public sealed class AnonymousRetailPaymentCompatibilityPostgresTests : IAsyncLif
             Assert.Equal("CashTransaction", transactionLog.PaymentMethod);
             Assert.Equal("PendingAdmin", transactionLog.Status);
 
-            var merchantLog = await payments.MainPaymentLogs.SingleAsync(value => value.OperationId == merchantOperationId);
-            Assert.Equal(merchantId, merchantLog.MerchantId);
-            Assert.Equal("MerchantAccount", merchantLog.Scope);
+            // Model A: Compatibility backfill must NEVER create a MainPaymentLog for registered merchant sales.
+            Assert.False(await payments.MainPaymentLogs.AnyAsync(value => value.OperationId == merchantOperationId));
 
             // Compatibility initializes payment tracks; it must not fabricate
             // collection records for either anonymous or merchant sales.
             Assert.DoesNotContain(await payments.CashRecords.ToListAsync(), value =>
                 value.OperationId == anonymousOperationId || value.OperationId == merchantOperationId);
             Assert.DoesNotContain(await payments.CashRecords.ToListAsync(), value => value.OperationId == anonymousTransactionOperationId);
-            Assert.Equal(3, await payments.MainPaymentLogs.CountAsync());
+            Assert.Equal(2, await payments.MainPaymentLogs.CountAsync());
         }
     }
 

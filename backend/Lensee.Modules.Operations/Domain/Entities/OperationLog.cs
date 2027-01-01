@@ -19,10 +19,6 @@ public partial class OperationLog
     public string OperationType { get; set; } = null!;
 
     public string Status { get; set; } = null!;
-    public string FinancialClosureStatus { get; set; } = "Open";
-    public Guid? FinancialClosureProposalId { get; set; }
-    public Guid? FinanciallyClosedBy { get; set; }
-    public DateTime? FinanciallyClosedAt { get; set; }
 
     public Guid? SourceLocationId { get; set; }
 
@@ -56,6 +52,7 @@ public partial class OperationLog
     // inferred from a later payment or courier event.
     public decimal DeliveryFee { get; set; }
     public decimal CodCharge { get; set; }
+    public string? CodChargeDisposition { get; set; }
     public string? CodChargeOverrideReason { get; set; }
     public bool BuyerContactVerified { get; set; }
     public string? ExternalPaymentProvider { get; set; }

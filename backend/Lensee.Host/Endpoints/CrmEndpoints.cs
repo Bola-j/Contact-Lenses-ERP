@@ -85,7 +85,12 @@ public static class CrmEndpoints
         if (!string.IsNullOrWhiteSpace(search))
         {
             var value = search.Trim().ToLower();
-            query = query.Where(merchant => merchant.BusinessName.ToLower().Contains(value) || merchant.ContactPersonName.ToLower().Contains(value));
+            var expanded = ExpandShorthandReference(search, "MER")?.ToLowerInvariant();
+            query = query.Where(merchant =>
+                merchant.BusinessName.ToLower().Contains(value) ||
+                merchant.ContactPersonName.ToLower().Contains(value) ||
+                merchant.Reference.ToLower().Contains(value) ||
+                (expanded != null && merchant.Reference.ToLower() == expanded));
         }
 
         var total = await query.CountAsync(cancellationToken);
@@ -154,7 +159,6 @@ public static class CrmEndpoints
                 operation.OperationNumber,
                 operation.OperationType,
                 operation.Status,
-                operation.FinancialClosureStatus,
                 operation.PaymentMethod,
                 operation.CreatedAt,
                 operation.ConfirmedAt,
@@ -293,8 +297,8 @@ public static class CrmEndpoints
             return Results.NotFound();
         }
 
-        var history = await historyService.LoadAsync(id, cancellationToken: cancellationToken);
-        var skuIds = history.Select(row => row.Key.SkuId).Distinct().ToArray();
+        var history = await historyService.LoadMerchantHistoryAsync(id, cancellationToken: cancellationToken);
+        var skuIds = history.Select(row => row.SkuId).Distinct().ToArray();
         var skus = await catalogDbContext.Skus
             .Include(sku => sku.Product)
             .Where(sku => skuIds.Contains(sku.Id))
@@ -303,30 +307,28 @@ public static class CrmEndpoints
         var rows = history
             .Select(row =>
             {
-                skus.TryGetValue(row.Key.SkuId, out var sku);
-                var expiryStatus = row.Key.ExpiryDate switch
+                skus.TryGetValue(row.SkuId, out var sku);
+                var expiryStatus = row.ExpiryDate switch
                 {
                     null => "NoExpiry",
                     var expiry when expiry.Value < today => "Expired",
                     _ => "Valid"
                 };
                 return new MerchantBatchHistoryResponse(
-                    row.Key.SkuId,
+                    row.SkuId,
                     sku?.SkuCode,
                     sku?.Product.Name,
-                    row.Key.LotNumber,
-                    row.Key.ExpiryDate,
-                    row.SoldQuantity,
-                    row.ReturnedQuantity,
-                    expiryStatus,
+                    row.ExpiryDate,
                     row.SoldPhysicalPieces,
                     row.ReturnedPhysicalPieces,
-                    row.RecordedBalancePhysicalPieces,
-                    row.HasLegacyUnitUnknown);
+                    row.RemainingPhysicalPieces,
+                    expiryStatus,
+                    row.HasLegacyUnitUnknown,
+                    row.Sources,
+                    sku?.ProductId);
             })
             .OrderBy(row => row.SkuCode ?? row.SkuId.ToString())
             .ThenBy(row => row.ExpiryDate)
-            .ThenBy(row => row.LotNumber)
             .ToList();
 
         return Results.Ok(rows);
@@ -489,17 +491,26 @@ public static class CrmEndpoints
         return MerchantBusinessTypes.FirstOrDefault(type => string.Equals(type, trimmed, StringComparison.OrdinalIgnoreCase));
     }
 
+    private static string? ExpandShorthandReference(string? input, string prefix)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return null;
+        var match = System.Text.RegularExpressions.Regex.Match(input.Trim(), $"^{prefix}(?:[-\\s]+)?([0-9]{{1,12}})$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        if (!match.Success || !long.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seq) || seq < 1)
+            return null;
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{prefix}-{seq:D12}");
+    }
+
     private static MerchantResponse ToResponse(Merchant merchant) =>
-        new(merchant.Id, merchant.BusinessName, merchant.ContactPersonName, merchant.PhoneNumbers, merchant.Email, merchant.Address, merchant.BusinessType, merchant.Status, merchant.Notes, merchant.CreatedAt, merchant.UpdatedAt);
+        new(merchant.Id, merchant.BusinessName, merchant.ContactPersonName, merchant.PhoneNumbers, merchant.Email, merchant.Address, merchant.BusinessType, merchant.Status, merchant.Notes, merchant.CreatedAt, merchant.UpdatedAt, merchant.Reference);
 
     private static RepresentativeResponse ToResponse(Representative rep) =>
-        new(rep.Id, rep.Name, rep.PhoneNumbers, rep.Email, rep.Type, rep.AssignedLocationId, rep.Status, rep.Notes);
+        new(rep.Id, rep.Name, rep.PhoneNumbers, rep.Email, rep.Type, rep.AssignedLocationId, rep.Status, rep.Notes, rep.Reference);
 
 }
 
 public sealed record MerchantRequest(string BusinessName, string ContactPersonName, IReadOnlyList<string>? PhoneNumbers, string? Email, string? Address, string? BusinessType, string? Notes);
 
-public sealed record MerchantResponse(Guid Id, string BusinessName, string ContactPersonName, IReadOnlyList<string> PhoneNumbers, string? Email, string? Address, string BusinessType, string Status, string? Notes, DateTime CreatedAt, DateTime UpdatedAt);
+public sealed record MerchantResponse(Guid Id, string BusinessName, string ContactPersonName, IReadOnlyList<string> PhoneNumbers, string? Email, string? Address, string BusinessType, string Status, string? Notes, DateTime CreatedAt, DateTime UpdatedAt, string? Reference = null);
 
 public sealed record MerchantDetailResponse(MerchantResponse Merchant, MerchantSummaryResponse Summary, IReadOnlyList<MerchantOperationResponse> RecentOperations, IReadOnlyList<MerchantNoteResponse> Notes);
 
@@ -508,7 +519,7 @@ public sealed record MerchantSummaryResponse(int OperationCount, int SoldPacks, 
     public decimal BalancePlaceholder => Balance;
 }
 
-public sealed record MerchantOperationResponse(Guid Id, string OperationNumber, string OperationType, string Status, string FinancialClosureStatus, string? PaymentMethod, DateTime CreatedAt, DateTime? ConfirmedAt, int Quantity, int BonusQuantity, decimal Total);
+public sealed record MerchantOperationResponse(Guid Id, string OperationNumber, string OperationType, string Status, string? PaymentMethod, DateTime CreatedAt, DateTime? ConfirmedAt, int Quantity, int BonusQuantity, decimal Total);
 
 public sealed record MerchantNoteResponse(Guid Id, string Note, Guid AddedBy, DateTime CreatedAt);
 
@@ -516,18 +527,17 @@ public sealed record MerchantBatchHistoryResponse(
     Guid SkuId,
     string? SkuCode,
     string? ProductName,
-    string? LotNumber,
     DateOnly? ExpiryDate,
-    int SoldQuantity,
-    int ReturnedQuantity,
-    string ExpiryStatus,
     int SoldPhysicalPieces,
     int ReturnedPhysicalPieces,
-    int RecordedBalancePhysicalPieces,
-    bool HasLegacyUnitUnknown);
+    int RemainingPhysicalPieces,
+    string ExpiryStatus,
+    bool HasLegacyUnitUnknown,
+    IReadOnlyList<MerchantHistorySource> Sources,
+    Guid? ProductId = null);
 
 public sealed record NoteRequest(string Note);
 
 public sealed record RepresentativeRequest(string Name, IReadOnlyList<string>? PhoneNumbers, string? Email, string? Type, Guid? AssignedLocationId, string? Notes);
 
-public sealed record RepresentativeResponse(Guid Id, string Name, IReadOnlyList<string> PhoneNumbers, string? Email, string Type, Guid? AssignedLocationId, string Status, string? Notes);
+public sealed record RepresentativeResponse(Guid Id, string Name, IReadOnlyList<string> PhoneNumbers, string? Email, string Type, Guid? AssignedLocationId, string Status, string? Notes, string? Reference = null);

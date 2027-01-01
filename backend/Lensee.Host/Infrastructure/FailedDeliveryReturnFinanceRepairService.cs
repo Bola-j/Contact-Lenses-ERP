@@ -40,8 +40,13 @@ public static class FailedDeliveryReturnFinanceRepairService
             : await paymentsDbContext.InstallmentSubLogs.AsNoTracking()
                 .Where(value => paymentLogIds.Contains(value.MainLogId) && value.SubLogStatus == Confirmed)
                 .SumAsync(value => (decimal?)value.Amount, cancellationToken) ?? 0m;
+        var confirmedMerchantCollections = await paymentsDbContext.MerchantAccountEntries.AsNoTracking()
+            .Where(value => value.OperationId == sourceOperationId &&
+                value.EntryType == "Collection" &&
+                value.Status == "Posted")
+            .SumAsync(value => (decimal?)value.CreditAmount, cancellationToken) ?? 0m;
 
-        return confirmedCash + confirmedInstallments;
+        return confirmedCash + confirmedInstallments + confirmedMerchantCollections;
     }
 
     /// <summary>
@@ -145,6 +150,131 @@ public static class FailedDeliveryReturnFinanceRepairService
 
         if (repaired > 0) await paymentsDbContext.SaveChangesAsync(cancellationToken);
         return repaired;
+    }
+
+    /// <summary>
+    /// Closes the payment log that anchors a return settlement once the
+    /// entitlement is fully settled. Gateway failed-delivery refunds cancel the
+    /// never-collected sale log; unlinked return payout logs complete.
+    /// Returns true when the log was changed. The caller saves.
+    /// </summary>
+    public static bool CloseLogAfterSettlement(
+        PaymentsDbContext paymentsDbContext,
+        MainPaymentLog log,
+        ReturnEntitlement entitlement,
+        DateTime now,
+        Guid actorId)
+    {
+        if (entitlement.Status != "Settled" || log.IsDeleted) return false;
+        if (log.Status is Completed or "Cancelled" or "Rejected") return false;
+
+        string newStatus;
+        string note;
+        if (entitlement.PaymentTrack == GatewayRefundReviewPaymentTrack &&
+            entitlement.OriginalSaleOperationId == log.OperationId)
+        {
+            // Money was captured by the gateway, never by the company ledger.
+            if (log.AmountPaid != 0m) return false;
+            newStatus = "Cancelled";
+            note = "Closed: gateway payment was reversed after failed delivery.";
+        }
+        else if (entitlement.OriginalSaleOperationId is null && entitlement.ReturnOperationId == log.OperationId)
+        {
+            newStatus = Completed;
+            note = "Closed: return payout fully settled.";
+        }
+        else
+        {
+            return false;
+        }
+
+        var previous = log.Status;
+        log.Status = newStatus;
+        log.PendingAmount = 0m;
+        log.LastModifiedBy = actorId;
+        log.LastModifiedAt = now;
+        log.Notes = AppendNote(log.Notes, note);
+        paymentsDbContext.PaymentAuditEvents.Add(new PaymentAuditEvent
+        {
+            Id = Guid.NewGuid(),
+            Action = "PaymentLogClosedAfterSettlement",
+            PreviousStatus = previous,
+            NewStatus = newStatus,
+            MerchantId = log.MerchantId,
+            OperationId = log.OperationId,
+            PaymentLogId = log.Id,
+            ActorId = actorId,
+            OccurredAt = now,
+            Amount = entitlement.SettledAmount,
+            Reason = note,
+            DataJson = JsonSerializer.Serialize(new { entitlementId = entitlement.Id })
+        });
+        return true;
+    }
+
+    /// <summary>Idempotent repair for logs left open by already-settled entitlements.</summary>
+    public static async Task<int> RepairUnclosedSettledLogsAsync(
+        PaymentsDbContext paymentsDbContext,
+        IClock clock,
+        CancellationToken cancellationToken)
+    {
+        var settled = await paymentsDbContext.ReturnEntitlements
+            .Where(value => value.Status == "Settled" &&
+                (value.PaymentTrack == GatewayRefundReviewPaymentTrack || value.OriginalSaleOperationId == null))
+            .ToListAsync(cancellationToken);
+        var now = clock.EgyptNow;
+        var changed = 0;
+        foreach (var entitlement in settled)
+        {
+            var operationId = entitlement.PaymentTrack == GatewayRefundReviewPaymentTrack
+                ? entitlement.OriginalSaleOperationId ?? entitlement.ReturnOperationId
+                : entitlement.ReturnOperationId;
+            var log = await paymentsDbContext.MainPaymentLogs
+                .FirstOrDefaultAsync(value => value.OperationId == operationId && !value.IsDeleted, cancellationToken);
+            if (log is not null && CloseLogAfterSettlement(paymentsDbContext, log, entitlement, now, Guid.Empty))
+                changed++;
+        }
+        if (changed > 0) await paymentsDbContext.SaveChangesAsync(cancellationToken);
+
+        // Also backfill a parent PaymentCompleted history event for logs that
+        // reached Completed via confirmed sub-logs before we recorded it.
+        var completedSubLogParents = await paymentsDbContext.MainPaymentLogs
+            .Include(value => value.InstallmentSubLogs)
+            .Where(value => !value.IsDeleted && value.Status == Completed && value.AmountPaid >= value.TotalAmount &&
+                value.InstallmentSubLogs.Any(sub => sub.SubLogStatus == Confirmed))
+            .ToListAsync(cancellationToken);
+        var backfilled = 0;
+        foreach (var log in completedSubLogParents)
+        {
+            var hasCompletionEvent = await paymentsDbContext.PaymentAuditEvents.AnyAsync(
+                value => value.PaymentLogId == log.Id &&
+                    (value.Action == "PaymentCompleted" || value.Action == "PaymentLogClosedAfterSettlement"),
+                cancellationToken);
+            if (hasCompletionEvent) continue;
+
+            var lastConfirmed = log.InstallmentSubLogs
+                .Where(sub => sub.SubLogStatus == Confirmed)
+                .OrderByDescending(sub => sub.ConfirmedAt ?? sub.DraftedAt)
+                .FirstOrDefault();
+            paymentsDbContext.PaymentAuditEvents.Add(new PaymentAuditEvent
+            {
+                Id = Guid.NewGuid(),
+                Action = "PaymentCompleted",
+                PreviousStatus = "PendingAccountant",
+                NewStatus = Completed,
+                MerchantId = log.MerchantId,
+                OperationId = log.OperationId,
+                PaymentLogId = log.Id,
+                ActorId = lastConfirmed?.ConfirmedBy ?? Guid.Empty,
+                OccurredAt = lastConfirmed?.ConfirmedAt ?? log.LastModifiedAt,
+                Amount = log.AmountPaid,
+                PaymentMethod = lastConfirmed?.PaymentMethod ?? log.PaymentMethod,
+                Reason = "Completed: all payment sub-logs confirmed."
+            });
+            backfilled++;
+        }
+        if (backfilled > 0) await paymentsDbContext.SaveChangesAsync(cancellationToken);
+        return changed + backfilled;
     }
 
     private static string AppendNote(string? existing, string note) =>

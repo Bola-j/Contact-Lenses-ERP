@@ -63,7 +63,7 @@ test("notifications: filters, read state, details, and manual alert triggers", a
   await expect(page.locator("#notification-list")).toBeVisible();
 
   await page.getByRole("button", { name: "Low stock" }).click();
-  await expectNotice(page, /Alert run matched/i);
+  await expectNotice(page, /alert scan found \d+ matching item/i);
   await expect(page.locator("#notification-type-filter")).toContainText(/Low stock/i);
   const firstNotificationType = await page.locator("#notification-type-filter option").evaluateAll((options) =>
     options.map((option) => option.value).find(Boolean));

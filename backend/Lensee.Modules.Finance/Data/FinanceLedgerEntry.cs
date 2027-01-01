@@ -3,6 +3,7 @@ namespace Lensee.Modules.Finance.Data;
 public sealed class FinanceLedgerEntry
 {
     public Guid Id { get; set; }
+    public string Reference { get; set; } = null!;
     public Guid FinanceAccountId { get; set; }
     public string Direction { get; set; } = null!;
     public decimal Amount { get; set; }

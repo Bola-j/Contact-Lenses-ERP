@@ -10,6 +10,8 @@ public partial class OperationCorrectionProposal
 {
     public Guid Id { get; set; }
 
+    public string ProposalNumber { get; set; } = null!;
+
     public Guid OperationId { get; set; }
 
     public string Status { get; set; } = null!;

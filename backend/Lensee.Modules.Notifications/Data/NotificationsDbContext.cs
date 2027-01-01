@@ -29,26 +29,46 @@ public partial class NotificationsDbContext : DbContext
 
     private void AssignNotificationNumbers()
     {
-        foreach (var entry in ChangeTracker.Entries<NotificationLog>().Where(entry => entry.State == EntityState.Added))
+        var pending = ChangeTracker.Entries<NotificationLog>()
+            .Where(entry => entry.State == EntityState.Added)
+            .ToList();
+        if (pending.Count == 0)
         {
-            if (entry.Entity.Id == Guid.Empty) entry.Entity.Id = Guid.NewGuid();
-            entry.Entity.NotificationNumber ??= $"NOT-{entry.Entity.Id:N}".ToUpperInvariant();
-            if (entry.Entity.ReferenceId is not { } referenceId || !string.IsNullOrWhiteSpace(entry.Entity.ReferenceCode)) continue;
-
-            var prefix = entry.Entity.ReferenceType?.ToLowerInvariant() switch
-            {
-                "stockbalance" => "BAL",
-                "inventorybatch" => "BATCH",
-                "operation" => "OP",
-                "paymentlog" => "PAY",
-                "stocktake" => "STK",
-                "supplyshipment" => "SUP",
-                "merchant" => "MER",
-                "exportlog" => "EXP",
-                _ => "REC"
-            };
-            entry.Entity.ReferenceCode = $"{prefix}-{referenceId:N}".ToUpperInvariant();
+            return;
         }
+
+        long next = 0L;
+        if (!Database.IsRelational())
+        {
+            next = NotificationLogs.Local
+                .Select(n => ParseSequentialNumber(n.NotificationNumber, "NTF-"))
+                .DefaultIfEmpty(0L)
+                .Max();
+        }
+
+        foreach (var entry in pending)
+        {
+            if (entry.Entity.Id == Guid.Empty)
+            {
+                entry.Entity.Id = Guid.NewGuid();
+            }
+
+            if (!Database.IsRelational() && string.IsNullOrWhiteSpace(entry.Entity.NotificationNumber))
+            {
+                next++;
+                entry.Entity.NotificationNumber = $"NTF-{next:D12}";
+            }
+        }
+    }
+
+    private static long ParseSequentialNumber(string? value, string prefix)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return 0L;
+        }
+
+        return long.TryParse(value[prefix.Length..], out var parsed) ? parsed : 0L;
     }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -113,7 +133,8 @@ public partial class NotificationsDbContext : DbContext
             entity.Property(e => e.NotificationNumber)
                 .IsRequired()
                 .HasMaxLength(40)
-                .HasColumnName("notification_number");
+                .HasColumnName("notification_number")
+                .ValueGeneratedOnAdd();
             entity.Property(e => e.ReferenceId).HasColumnName("reference_id");
             entity.Property(e => e.ReferenceCode)
                 .HasMaxLength(40)

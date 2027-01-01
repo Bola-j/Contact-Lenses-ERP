@@ -10,8 +10,10 @@ public static class MerchantExpiryRecallEndpoints
     {
         var recalls = routes.MapGroup("/api/v1/merchant-expiry-recalls").WithTags("Merchant expiry recalls");
         recalls.MapGet("/", ListAsync).RequireAuthorization("merchant-recalls.read");
+        recalls.MapPost("/scan", ScanAsync).RequireAuthorization("merchant-recalls.manage");
         recalls.MapPost("/{id:guid}/return-draft", CreateReturnDraftAsync).RequireAuthorization("merchant-recalls.manage");
         recalls.MapPost("/{id:guid}/no-stock", RecordNoStockAsync).RequireAuthorization("merchant-recalls.manage");
+        recalls.MapPost("/{id:guid}/no-stock/approve", ApproveNoStockAsync).RequireAuthorization("merchant-recalls.approve");
 
         var config = routes.MapGroup("/api/v1/alerts/config/merchant-expiry-recall").WithTags("Alerts");
         config.MapGet("/", GetConfigAsync).RequireAuthorization("merchant-recalls.read");
@@ -26,6 +28,11 @@ public static class MerchantExpiryRecallEndpoints
         CancellationToken cancellationToken) =>
         Results.Ok(await service.ListAsync(status, merchantId, cancellationToken));
 
+    private static async Task<IResult> ScanAsync(
+        MerchantExpiryRecallService service,
+        CancellationToken cancellationToken) =>
+        Results.Ok(await service.ScanAsync(cancellationToken));
+
     private static async Task<IResult> CreateReturnDraftAsync(
         Guid id,
         CreateMerchantRecallReturnDraftRequest request,
@@ -37,14 +44,13 @@ public static class MerchantExpiryRecallEndpoints
         {
             return Results.Unauthorized();
         }
+        var isWarehouseClerk = string.Equals(currentUser.Role, Lensee.SharedKernel.Security.LenseeRoles.WarehouseClerk, StringComparison.Ordinal);
+        if (isWarehouseClerk && (currentUser.LocationId is not { } assignedLocationId || assignedLocationId != request.ReceivingLocationId))
+        {
+            return Results.Forbid();
+        }
 
-        var result = await service.CreateReturnDraftAsync(
-            id,
-            request.ReceivingLocationId,
-            request.Quantity,
-            request.Notes,
-            actorId,
-            cancellationToken);
+        var result = await service.CreateReturnDraftAsync(id, request, actorId, currentUser.LocationId, isWarehouseClerk, cancellationToken);
         return ToResult(result, value => Results.Created($"/api/v1/operations/{value.OperationId}", value));
     }
 
@@ -60,7 +66,19 @@ public static class MerchantExpiryRecallEndpoints
             return Results.Unauthorized();
         }
 
-        var result = await service.RecordNoStockAsync(id, request.Note, actorId, cancellationToken);
+        var result = await service.RecordNoStockAsync(id, request.Note, actorId,
+            string.Equals(currentUser.Role, Lensee.SharedKernel.Security.LenseeRoles.WarehouseClerk, StringComparison.Ordinal), cancellationToken);
+        return ToResult(result, Results.Ok);
+    }
+
+    private static async Task<IResult> ApproveNoStockAsync(
+        Guid id,
+        MerchantExpiryRecallService service,
+        ICurrentUser currentUser,
+        CancellationToken cancellationToken)
+    {
+        if (currentUser.UserId is not { } actorId) return Results.Unauthorized();
+        var result = await service.ApproveNoStockAsync(id, actorId, cancellationToken);
         return ToResult(result, Results.Ok);
     }
 
@@ -102,6 +120,7 @@ public static class MerchantExpiryRecallEndpoints
     }
 }
 
-public sealed record CreateMerchantRecallReturnDraftRequest(Guid ReceivingLocationId, int Quantity, string? Notes);
+public sealed record MerchantRecallLineRequest(Guid SkuId, int Quantity, string? EntryMode = null);
+public sealed record CreateMerchantRecallReturnDraftRequest(Guid ReceivingLocationId, IReadOnlyList<MerchantRecallLineRequest>? Lines, IReadOnlyList<MerchantRecallLineRequest>? ReplacementLines, string? Mode, string? Notes);
 public sealed record MerchantRecallNoStockRequest(string? Note);
 public sealed record MerchantExpiryRecallConfigRequest(int ThresholdValue, string? ThresholdUnit, bool IsActive);

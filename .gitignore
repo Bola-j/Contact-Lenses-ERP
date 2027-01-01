@@ -18,7 +18,10 @@ artifacts/overnight/SALES_RETURNS_DOMAIN_CONTRACT.md
 artifacts/overnight/SCENARIO_MATRIX.md
 artifacts/overnight/SESSION_DECISION_REGISTER.md
 artifacts/overnight/TRACEABILITY.md
-
+Lensee Training/*
+outputs/*
+output/*
+artifacts/*
 # Node / Playwright
 node_modules/
 playwright-report/
@@ -239,3 +242,10 @@ artifacts/overnight
 
 artifacts/*/*
 **/TestResults/*.trx
+
+# Keep the three overnight governance files reviewable; other overnight artifacts remain ignored.
+!artifacts/overnight/
+artifacts/overnight/*
+!artifacts/overnight/SESSION_DECISION_REGISTER.md
+!artifacts/overnight/MASTER_BACKLOG.md
+!artifacts/overnight/PROGRESS_LEDGER.md

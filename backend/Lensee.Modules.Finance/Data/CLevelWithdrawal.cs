@@ -4,6 +4,7 @@ namespace Lensee.Modules.Finance.Data;
 public sealed class CLevelWithdrawal
 {
     public Guid Id { get; set; }
+    public string Reference { get; set; } = null!;
     public Guid AssignedToCLevelUserId { get; set; }
     public Guid AssignedByUserId { get; set; }
     public Guid FinanceAccountId { get; set; }

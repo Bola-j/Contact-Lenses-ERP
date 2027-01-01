@@ -58,16 +58,41 @@ public sealed class MerchantBalanceService
             .ToListAsync(cancellationToken);
         var projection = FinancialProjection.Calculate(operations, installmentSubLogs, cashRecords, adjustments);
 
+        var merchantAccountId = await _paymentsDbContext.MerchantReceivableAccounts.AsNoTracking()
+            .Where(account => account.MerchantId == merchantId)
+            .Select(account => (Guid?)account.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var accountCollections = 0m;
+        if (merchantAccountId.HasValue)
+        {
+            var collectionEntriesQuery = _paymentsDbContext.MerchantAccountEntries.AsNoTracking()
+                .Where(entry => entry.AccountId == merchantAccountId.Value &&
+                    entry.Status == "Posted" &&
+                    entry.EntryType == "Collection" &&
+                    entry.SourceType == "MerchantCollection");
+            if (locationId.HasValue)
+            {
+                collectionEntriesQuery = collectionEntriesQuery.Where(entry =>
+                    entry.OperationId.HasValue && operationIds.Contains(entry.OperationId.Value));
+            }
+            accountCollections = await collectionEntriesQuery
+                .SumAsync(entry => (decimal?)entry.CreditAmount, cancellationToken) ?? 0m;
+        }
+
+        var paymentsReceived = projection.PaymentsReceived + accountCollections;
+        var balance = projection.Balance - accountCollections;
+
         return new MerchantBalanceSnapshot(
             merchantId,
             projection.SaleTotal,
             projection.ReturnTotal,
             projection.ChangeNet,
-            projection.PaymentsReceived,
+            paymentsReceived,
             projection.CashRefunded,
             projection.AdditionalCharges,
             projection.BalanceReductions,
-            projection.Balance);
+            balance);
     }
 }
 

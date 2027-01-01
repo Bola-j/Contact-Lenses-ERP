@@ -1,140 +1,122 @@
-# Payments user manual (candidate; role verification incomplete)
+# User manual
 
-This guide describes the Payments workspace using the visible bilingual SPA, not endpoint names. The focused browser run used mocked data; confirm each step in the dedicated QA environment before treating this guide as operationally complete. Never infer a merchant from a buyer name, phone number, or payment method. Select a real active receiving Finance account for every actual movement.
+This edition covers the workflows observed in the isolated QA browser. Some operations and role permissions still require verification. Contact your system administrator if a control is unavailable. Follow your organization's approval process.
 
 ## Admin
 
-### Role purpose
+### Purpose and sign-in
 
-Review and post submitted payment work, and manage permitted Payments workflows. Finance-module account administration is a separate permission boundary.
+Admin oversees general configuration and business operations. Open the Lensee sign-in page, enter your assigned username and password, and select Sign in. The Overview opens after successful sign-in. Use the navigation menu to open Operations, Notifications, Payments, Accounts, Reports, Inventory, Supply, CRM, Stocktake or Admin as available.
 
-### Login and navigation
+### Receive a shipment
 
-Sign in with the assigned company account, then choose Payments from the application navigation or a Payments link. The route is available in English and Arabic. No credentials are included here.
+1. Open Supply and start a new shipment.
+2. Select the supplier and destination, enter the invoice reference, and add the product and quantity. Enter the expiry when required.
+3. Save the shipment, select it in the list, and confirm it.
+4. Start receiving. Enter the actual expiry and counted quantity, then confirm receiving.
+5. Wait for the receipt acknowledgement. Check that the shipment shows Received and verify the quantity in Inventory.
 
-### Daily workflow: collections
+The warehouse employee can now see the received stock. Check the destination and counted quantity before confirming. If the receipt is unclear, inspect the shipment and Inventory before creating another receipt.
 
-1. Open Payments and choose Merchant account payments or Other payments.
-2. Inspect the queue and open details before acting.
-3. Approve only a valid submitted item whose amount, movement method, reference (for electronic methods), and receiving account are correct.
-4. For rejection, choose Reject, enter a specific reason in the required field, then confirm. The rejected record remains in history; correct it with a new linked workflow rather than editing posted/rejected history.
-5. Refresh the queue and check the merchant balance, audit, and relevant ledger view.
+### Transfer and sell stock
 
-Expected downstream effect: approval posts the merchant allocation and Finance movement together; the submitter should see the status change after the workspace refreshes. This downstream chain was not verified against live role accounts in this pass.
+1. In Operations, create a Warehouse Transfer. Select the source, destination, SKU, expiry and quantity, then save.
+2. Locate the transfer and confirm, ship and receive it in sequence. Check its status and the destination balance.
+3. For a wholesale sale, select Wholesale Sale, the source and merchant. Add the SKU, expiry, quantity and price. Select the appropriate payment method and save.
+4. Confirm, ship, receive and complete the sale as the actions become available. Check the merchant history and outstanding balance before collecting payment.
 
-DO verify the selected merchant/operation, amount, and receiving account. DO wait for the success acknowledgement. DO use the stated rejection reason when rejecting.
+Do not submit the same sale twice. If a status appears stale, reopen the operation and check its reference before retrying.
 
-DON'T approve a duplicate request, infer an identity from buyer details, or assume a failed refresh means the mutation failed. If acknowledgement is uncertain, refresh/search the existing record before submitting another request.
+### Confirm a return
 
-### Other supported Payments work
+1. In Operations, create a Return draft. Select the receiving location and merchant when applicable, then enter the product, expiry, quantity and price.
+2. Find the draft and select Confirm. Review the quantities in the confirmation window.
+3. If the return exceeds the recorded physical pieces for that product, enter a free-text explanation in the same window before confirming.
+4. Check the confirmed operation and stock. In Payments, an authorized Accountant, Admin or ERPAdmin can resolve the pending return settlement using cash, a balance reduction or a split.
 
-The workspace exposes collection queues, history, audit, merchant balances/statements/orders, adjustments/refunds, opening balances, and financial-closure work according to the account’s permissions. This pass did not certify every control or downstream result. Before operating refund or financial-closure work, verify the exact requested amount, source sale, current available credit, and review status in QA.
+Damaged goods enter normal stock until an employee completes a separate Write-off operation. Expiry restrictions continue to apply. The system does not schedule or record a write-off task.
+
+### Review a merchant expiry recall
+
+1. Open Notifications and locate the merchant, product and expiry group.
+2. Expand the group to review source transactions. Check the quantities by SKU and the physical stock found.
+3. Select the return action, choose the receiving location, enter the quantities found and submit the draft.
+4. In Operations, find the return and confirm it. Review the confirmation and resulting stock.
+5. If the remaining pieces are not on the shelf, use the no-stock action only after checking with the merchant. Enter the reason and confirm.
+6. Check the recall list and the merchant expiry recall report after closure.
+
+A partial return leaves the remaining quantity open. A no-stock decision closes that remainder. If confirmation fails, inspect the existing draft and recall before creating another.
+
+### Count stock
+
+1. Open Stocktake and select the location. Enter identifying notes and open a session.
+2. Search for the SKU, enter the expiry and actual pack and piece counts, and save the line.
+3. Review the counts and confirm the session. Check the session status and Inventory.
+
+Enter the actual physical count. A lot number is not mandatory in the verified no-lot count flow. If a count is wrong, review the session before confirming.
+
+### Reports and documents
+
+1. Open Reports and locate the report. Use its CSV, XLSX or PDF download control.
+2. For an item-level report or document, choose the product detail level before exporting: Product, Product + batch, SKU, or SKU + batch. Stock groups by location first; Location is the first column and the same item at different locations stays on separate rows.
+3. Product rows show total acquisition cost and average unit cost when the source costs and quantities are complete. SKU rows show total cost and actual unit cost; rows with different actual costs split by receipt/cost layer. Missing cost data is labeled unavailable, not zero.
+4. For an official document, search the corresponding document picker for the business reference, select the correct result and use its PDF or Excel control. Lot numbers do not appear in generated reports or documents; batch views may still show expiry date.
+5. Check the reference, quantities and amounts in the downloaded file. If the document is missing, verify the selected reference and your access before trying again. Financial Summary is available to Admin and CLevel; ERPAdmin does not have that Reports row.
+
+### Payments and accounts
+
+Use Payments to review the relevant payment and approval queue. Check the merchant, amount, method and reference before approving. Verify the resulting balance and treasury posting in Accounts when authorized. Avoid approving a payment twice. Full coverage of every payment and account action remains pending.
 
 ## ERPAdmin
 
-### Role purpose
+### Purpose and sign-in
 
-ERP administration. Payments authority is intended to match Admin; Finance-module administration remains separately governed.
+ERPAdmin performs ERP operations. Sign in with the assigned account and use the visible navigation. Accounts is restricted in the verified direct-navigation check. Request an authorized Finance employee to handle restricted work.
 
-### Daily workflow
+### Daily work
 
-Use the same Payments collection review steps described for Admin. If an Admin-accessible Payments action is missing or forbidden, record it as a role-parity defect and stop that operation pending verification. Independent ERPAdmin UI certification was not completed.
+The isolated browser checks verified selected receipt, count, transfer, sale, recall and document workflows. Follow the corresponding Admin steps above where those controls are available. Escalate restricted actions to the appropriate employee.
 
 ## Accountant
 
-### Role purpose
+### Purpose and sign-in
 
-Prepare payment work and review pending financial decisions in Payments. This approval role does not include Finance-module approval or cash payout execution.
-
-### Daily workflow
-
-1. Open Payments and choose the correct Merchant account or Other payments scope.
-2. Select the operation by its visible operation number/payment reference; for OtherPayments, enter a reference and let the workspace resolve it.
-3. Enter the received amount, date, supported movement method, and a real active receiving account. Add the transaction reference for electronic methods.
-4. Submit for approval and wait for the acknowledgement. Repeated submission with the same unchanged request is deduplicated by the same idempotency key in the current browser form.
-5. Open the Payments approval inbox to approve or reject pending payment work, collections, adjustments/refunds, financial-closure requests, and return-entitlement waiver requests. Accountants may decide requests they submitted themselves. Rejections that ask for a reason require a specific explanation.
-6. Revisit the queue/history and verify the decision status and resulting balance or payment state.
-
-Expected downstream effect: pending work remains unposted until approval; an approved collection or adjustment updates its Payments state and applicable balance/ledger records. A rejected request remains in history with its reason. Accountants cannot record cash-refund payouts or approve Finance-module records. These role changes require authenticated UI and live-state certification before this candidate guide is treated as operationally complete.
-
-DO check the operation and payment amount. DON'T resubmit as a new item just because a refresh is slow; search for the original request first.
-
-### OtherPayments refund request (candidate flow; reviewer/Finance posting not yet certified)
-
-The OtherPayments collection form now includes a movement-type choice for a cash refund. Select the source operation, choose Cash refund, enter the approved refund amount, movement method, and active Finance account, then send it for review. The reviewer uses the pending cash-record action to approve or reject; approval is intended to post a Finance debit. Do not use this path for merchant refunds, which remain in the merchant adjustment/refund workflow. The request form passed a mocked browser check; real approval, Finance ledger posting, reservation concurrency, and downstream status still require QA verification.
-
-## CLevel
-
-### Role purpose
-
-Executive review of the Payments adjustments/refund capabilities granted to this role.
-
-### Daily workflow
-
-Open Payments and review only the work and action buttons shown for the account. Verify the linked source and reason before approval or rejection. Refund approval is subject to available-credit revalidation. This role’s exact UI and permission boundary were not independently certified in this pass.
+Accountant handles authorized payment and accounting work. Sign in with the assigned account and open the visible payment workspace. A scoped automated handoff was checked. A complete live operating sequence remains to be verified.
 
 ## WarehouseClerk
 
-### Role purpose
+### Purpose and sign-in
 
-Physical warehouse and stock workflows.
+WarehouseClerk handles assigned warehouse work. Sign in with the assigned account and use the locations and actions available to the role. Submit work for approval when required. The full live role workflow remains to be verified.
 
-### Payments access
+## C-Level
 
-Payments is not listed as a WarehouseClerk route in the current UI allowlist. Do not use a bookmarked Payments link to bypass that restriction. If a warehouse task appears to need a financial action, hand it to the authorized Payments employee.
+### Purpose and sign-in
 
-## Common recovery
+C-Level reviews management information. Sign in with the assigned account and use the visible dashboards and reports. Full live role coverage remains to be verified.
 
-- Required receiving account unavailable: verify the Finance account selector’s loading/error state and ask an authorized administrator; do not choose an implicit cash account.
-- Operation reference not found: check the full operation number or payment reference; do not create a merchant based on the buyer’s name.
-- Rejection reason missing: complete the required reason field before continuing.
-- Refresh failed after success: the mutation may already be committed. Reopen the queue/history and search for the existing request before retrying.
-- Permission denied: stop and ask the system administrator to check the intended role boundary; do not repeatedly submit.
+## Recovery
 
-The following remain uncertified: persistent company users, full UI coverage for every role/operation, ERPAdmin differential parity, shared-company cross-role chains, and real PostgreSQL concurrency/upgrade behavior. See `artifacts/overnight/SCENARIO_MATRIX.md` and `artifacts/overnight/OVERNIGHT_REPORT.md`.
+Keep the operation reference and read the visible message. Check the operation status before retrying. If the status is unclear or an action is unavailable, contact the responsible administrator with the reference and message. Never share passwords.
 
-## Shopify Online intake — verified isolated QA behavior (Admin/ERPAdmin and WarehouseClerk)
+## Verified company handoff
 
-### Role purpose
+### Accountant — collect against a sale
 
-Admin/ERPAdmin maintain exception mappings and monitor Shopify intake. The Online Warehouse Clerk allocates stock and fulfills eligible drafts. Shopify owns the commercial order; ERP owns stock and fulfillment. Finance/provider verification remains an independent process.
+1. Open Payments and choose the merchant view.
+2. Select the merchant and load the balance.
+3. Open the collection form. Enter the sale operation reference and leave the field to display the operation preview.
+4. Verify the merchant and amount. Select the payment method and finance account, enter a note and submit.
+5. Wait for the approval message. An Admin reviews the collection before it is posted.
 
-### Daily workflow
+### Admin — approve the collection
 
-1. The catalog owner copies the ERP SKU into each Shopify variant before orders are created. The integration does not change Shopify SKUs.
-2. Open **Online intake** and review queue age, attempts and actionable status. A routine active unique SKU match is remembered by store and variant; unresolved or conflicting items stay visible for correction.
-3. To correct a mismatch, open the variant mapping, select the verified active ERP SKU, enter a reason and save. Retry/replay the existing delivery. Do not create another order because processing is delayed.
-4. A valid order arrives as an unallocated Draft. Open it in **Operations**, choose the correct SubWarehouse and each line's batch/expiry, save the allocation, and confirm to reserve stock.
-5. Before dispatch, inspect the payment facts. A trusted Shopify-reported **paid** status allows dispatch when normal stock and fulfillment checks pass, even if independent provider evidence and weekend Finance reconciliation remain pending. A pending/unpaid order remains reserved but cannot dispatch.
-6. Dispatch never creates provider verification, collection or Finance reconciliation. Use the established Finance and provider-verification workflows when evidence arrives.
+1. Open Payments, select the merchant and load the balance.
+2. Review the pending collection and choose Approve. Confirm the dialog.
+3. Wait for the approval message and load the balance again. In the verified EGP 125 example, the amount due becomes 0.00.
 
-### Quantity and commercial facts
+### WarehouseClerk, ERPAdmin and CLevel — verify the handoff
 
-Shopify quantities are pieces for ERP `SinglePiece`/`Both` products and packs for `SealedPackOnly` products. Review the displayed unit, exact quantity, price and line total. Do not convert pieces to packs or re-enter Shopify commercial amounts. ERP chooses batches and controls reservations/expiry.
+The Roxy clerk opens Inventory, searches for the SKU and selects it to check the remaining balance. ERPAdmin opens Operations and includes completed operations to find the sale reference. CLevel opens Reports and checks the operation and payment rows. The verified example shows EGP 125 paid and 0.00 remaining.
 
-### Do and don't
-
-**Do:** verify SKU, unit, quantity, buyer delivery facts, source location and batch before confirming; wait for the save/confirmation message; use the existing queued event for retries; review reported payment, provider verification and Finance reconciliation separately.
-
-**Don't:** resolve an ambiguous SKU by guessing; alter historical lines to repair a mapping; dispatch while Shopify still reports pending; treat a gateway label, checkout ID or Shopify paid notice as independent provider proof; create a payment/collection/reconciliation during dispatch; or automatically reverse dispatched stock on cancellation/refund.
-
-### Cancellation, refunds and recovery
-
-A pre-dispatch cancellation releases the actual held pieces/packs once. After dispatch (including delivered/failed-delivery statuses), cancellation and refund notices create review work; do not reverse stock or accounting from the notice. Physical goods return and financial adjustments use the existing governed return/Finance workflows. Reconciliation/manual recovery schedules durable recovery; it does not claim the order was already imported. Escalate unresolved events rather than recreating orders.
-
-### Verification status
-
-ERP UI simulation covered mapping/replay, allocation, paid dispatch and unpaid dispatch blocking. This is implementation evidence, not a requirement to maintain a separate Shopify test store. Actual production Shopify delivery and Paymob certification are separate; follow `docs/SHOPIFY_INTEGRATION_CONFIGURATION.md` for the one-store production setup.
-
-### Verified Online Warehouse Clerk company handoff — 2026-10-19
-
-In the isolated company workflow, the Online Warehouse Clerk can search using the Shopify order number. Open **Edit** on its unallocated Shopify draft; the Shopify retail type and commercial line are shown read-only. Choose an active SubWarehouse and the line's available batch/expiry, save the allocation, then confirm to reserve. On an unpaid order, Ship is disabled and a message explains that Shopify must report paid and the order must have no open review; the order remains Reserved. On an eligible paid order, dispatch is available when normal stock and fulfillment checks pass. The UI confirms each transition and the queue reflects the saved status after refresh. This path was verified in Chrome against the persistent isolated company QA database. It does not certify actual Shopify-origin delivery or production permissions.
-
-The selected SubWarehouse's batches are visible only for the linked Shopify draft and SKU being allocated; ordinary Warehouse Clerk inventory access remains assigned-location scoped. If no batch appears, check that the target SKU has active, non-quarantined, unexpired stock at the selected SubWarehouse and ask an administrator to correct the stock rather than creating a replacement order.
-
-### Verified Accountant handoff
-
-The Accountant can inspect a dispatched order's Shopify-reported payment state, independent provider verification and Finance reconciliation separately. A Shopify-paid order can be dispatched while the other two facts remain pending. The Accountant review path displayed those states without a financial mutation. Provider verification and Finance reconciliation continue only through their existing authorized workflows.
-### Production activation
-
-Use the existing production Shopify store and the ERP's production HTTPS address. Enter the store domain, active Online location ID and signing secret as described in `docs/SHOPIFY_INTEGRATION_CONFIGURATION.md`; then release the five app-specific webhook subscriptions and enable intake. No QA store, tunnel or QA catalog copy is part of this setup. Preserve the existing ERP SKU codes in Shopify and leave COD blank unless it is separately approved.
+These steps cover the verified handoff. Other role operations still need live verification.
