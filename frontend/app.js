@@ -6,8 +6,8 @@ import {
   sanitizeVisibleText,
   uuidPattern
 } from "./localization.js?v=20261002-sale-line-kinds";
-import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20270101-audit-i18n-v9";
-import enMessages from "./i18n/en.js?v=20270101-audit-i18n-v9";
+import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20270101-audit-i18n-v10";
+import enMessages from "./i18n/en.js?v=20270101-audit-i18n-v10";
 import { backendProblemExactAr } from "./i18n/backend-problems-ar.js?v=20270101-audit-i18n-v9";
 import { formatDateOnly as renderDateOnly, formatDateTime as renderDateTime, isValidDateOnly, isValidDateTime, parseDateOnly } from "./date-format.js?v=20261014-date-format";
 
@@ -12608,9 +12608,15 @@ async function renderReports() {
         <div><p class="ledger-kicker">${reportsT("register")}</p><h2>${reportsT("title")}</h2><p class="muted-text">${reportsT("subtitle")}</p></div>
         <button id="reports-refresh" class="button secondary" type="button">${reportsT("refresh")}</button>
       </header>
+      ${workspaceShortcuts([
+        { target: "reports-filters", label: "reports.tabFilters" },
+        { target: "reports-analytics", label: "reports.tabAnalytics" },
+        { target: "reports-documents", label: "reports.tabDocuments" },
+        { target: "reports-export-log", label: "reports.tabExportLog" }
+      ])}
       <div class="report-workspace">
         <main class="report-register">
-        <section class="report-panel report-controls">
+        <section id="reports-filters" class="report-panel report-controls">
           <div class="section-head tight-head"><h3>${reportsT("documentLanguage")}</h3><span class="muted-text">${escapeHtml(foundationT("app.inline.pDFXLSXCSV"))}</span></div>
           <div class="segmented-control" role="radiogroup" aria-label="${escapeHtml(foundationT("app.attribute.exportLanguage"))}">
             <label><input type="radio" name="report-export-language" value="ar" ${currentLanguage === "ar" ? "checked" : ""}>${reportsT("arabic")}</label>
@@ -12629,7 +12635,7 @@ async function renderReports() {
             <label class="field"><span>${reportsT("supplyStatus")}</span><select id="report-filter-supply-status" class="input"><option value="">${reportsT("allStatuses")}</option><option value="Draft">${reportsT("draft")}</option><option value="Arrived">${foundationT("supply.arrived")}</option><option value="PartiallyReceived">${foundationT("supply.partiallyReceived")}</option><option value="Received">${reportsT("received")}</option><option value="Cancelled">${reportsT("cancelled")}</option></select></label>
           </div>
         </section>
-        <section class="report-ledger-section"><div class="ledger-section-title"><span>01</span><div><h3>${reportsT("analyticalReports")}</h3><p>${reportsT("analyticalHelp")}</p></div></div>
+        <section id="reports-analytics" class="report-ledger-section"><div class="ledger-section-title"><span>01</span><div><h3>${reportsT("analyticalReports")}</h3><p>${reportsT("analyticalHelp")}</p></div></div>
         ${canSeeReport("financial-summary") ? renderAnalyticalReportRow("financial-summary", reportsT("financialSummary"), reportsT("financialSummaryDescription"), "report-financial-summary") : ""}
         ${canSeeStock ? renderAnalyticalReportRow("stock", reportsT("stock"), reportsT("stockDescription"), "report-stock") : ""}
         ${canSeeReport("operations") ? renderAnalyticalReportRow("operations", reportsT("operations"), reportsT("operationsDescription"), "report-operations") : ""}
@@ -12638,7 +12644,7 @@ async function renderReports() {
         ${canSeeReport("merchant-balances") ? renderAnalyticalReportRow("merchant-balances", reportsT("merchantBalances"), reportsT("merchantBalancesDescription"), "report-balances") : ""}
         ${canSeeReport("merchant-expiry-recalls") ? renderAnalyticalReportRow("merchant-expiry-recalls", foundationT("app.inline.merchantExpiryRecalls"), foundationT("recall.groupedHelp"), "report-merchant-expiry-recalls") : ""}
         </section>
-        <section class="report-panel report-download-panel">
+        <section id="reports-documents" class="report-panel report-download-panel">
           <div class="ledger-section-title"><span>02</span><div><h3>${reportsT("officialDocuments")}</h3><p>${reportsT("officialDocumentsHelp")}</p></div></div>
           <div class="download-grid">
             ${canSeeReport("operation-bill") ? renderReportSearchPicker("operation-bill", reportsT("operationBill"), reportsT("operationBillPlaceholder"), reportsT("downloadBill")) : ""}
@@ -12649,7 +12655,7 @@ async function renderReports() {
             ${canSeeReport("stocktake-summary") ? renderReportSearchPicker("stocktake-summary", reportsT("stocktakeSummary"), reportsT("stocktakeSummaryPlaceholder"), reportsT("downloadSummary")) : ""}
           </div>
         </section>
-        <section class="report-panel"><div class="section-head tight-head"><h3>${reportsT("exportLog")}</h3><span id="report-export-count" class="muted-text">${reportsT("loading")}</span></div><div id="report-exports" class="table-wrap compact-table">${reportsT("loading")}</div></section>
+        <section id="reports-export-log" class="report-panel"><div class="section-head tight-head"><h3>${reportsT("exportLog")}</h3><span id="report-export-count" class="muted-text">${reportsT("loading")}</span></div><div id="report-exports" class="table-wrap compact-table">${reportsT("loading")}</div></section>
         </main>
         <aside class="export-docket" aria-label="${escapeHtml(foundationT("reports.exportDocket"))}">
           <p class="ledger-kicker">${reportsT("exportDocket")}</p>
@@ -12659,6 +12665,8 @@ async function renderReports() {
         </aside>
       </div>
     </section>`;
+
+  wireWorkspaceShortcuts();
 
   document.getElementById("reports-refresh").addEventListener("click", loadReports);
   document.querySelectorAll("#report-filter-location, #report-filter-from, #report-filter-to, #report-filter-operation-type, #report-filter-sort, #report-filter-direction, #report-filter-supply-status, #report-page-size").forEach((control) => control?.addEventListener("change", () => {
