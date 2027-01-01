@@ -1912,7 +1912,7 @@ document.addEventListener("click", (event) => {
 
 const backToTopButton = document.getElementById("back-to-top");
 function syncBackToTopButton() {
-  if (backToTopButton) backToTopButton.hidden = false;
+  if (backToTopButton) backToTopButton.hidden = window.scrollY < 320;
 }
 window.addEventListener("scroll", syncBackToTopButton, { passive: true });
 backToTopButton?.addEventListener("click", () => {
