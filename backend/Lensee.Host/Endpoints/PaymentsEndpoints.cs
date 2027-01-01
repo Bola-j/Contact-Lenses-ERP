@@ -1603,7 +1603,7 @@ public static class PaymentsEndpoints
     private static async Task<IResult> GetMerchantAccountClassificationHistoryAsync(Guid merchantId, MerchantAccountService merchantAccountService, CancellationToken cancellationToken) =>
         Results.Ok(await merchantAccountService.GetClassificationHistoryAsync(merchantId, cancellationToken));
 
-    private static async Task<IResult> UpdateMerchantAccountClassificationSettingsAsync(MerchantAccountClassificationSettings request, SharedDbContext sharedDbContext, IClock clock, CancellationToken cancellationToken)
+    private static async Task<IResult> UpdateMerchantAccountClassificationSettingsAsync(MerchantAccountClassificationSettings request, SharedDbContext sharedDbContext, IClock clock, IAuditLogWriter auditLogWriter, CancellationToken cancellationToken)
     {
         if (!request.IsValid) return Results.ValidationProblem(new Dictionary<string, string[]> { ["settings"] = ["Classification weights, thresholds, and grade bands are invalid."] });
         var setting = await sharedDbContext.SystemSettings.SingleOrDefaultAsync(value => value.Key == MerchantAccountClassificationSettings.SettingKey, cancellationToken);
@@ -1615,6 +1615,12 @@ public static class PaymentsEndpoints
         setting.Value = JsonSerializer.Serialize(request);
         setting.UpdatedAt = clock.EgyptNow;
         await MerchantCollectionWorkspacePersistence.SaveAsync(sharedDbContext, cancellationToken);
+        await auditLogWriter.WriteAsync("SystemSetting", Guid.Empty, "Updated", new
+        {
+            Summary = "Updated merchant classification settings.",
+            RecordName = "Merchant classification settings",
+            Changes = new[] { new { Field = "Setting Key", Before = (string?)null, After = MerchantAccountClassificationSettings.SettingKey } }
+        }, cancellationToken: cancellationToken);
         return Results.Ok(request);
     }
 

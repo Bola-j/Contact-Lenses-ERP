@@ -6,9 +6,9 @@ import {
   sanitizeVisibleText,
   uuidPattern
 } from "./localization.js?v=20261002-sale-line-kinds";
-import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20261230-arabic-db-verified-v8";
-import enMessages from "./i18n/en.js?v=20261230-arabic-db-verified-v8";
-import { backendProblemExactAr } from "./i18n/backend-problems-ar.js?v=20261230-arabic-db-verified-v8";
+import { getLanguage as getFoundationLanguage, setLanguage as setFoundationLanguage, t as foundationT } from "./i18n/index.js?v=20270101-audit-i18n-v9";
+import enMessages from "./i18n/en.js?v=20270101-audit-i18n-v9";
+import { backendProblemExactAr } from "./i18n/backend-problems-ar.js?v=20270101-audit-i18n-v9";
 import { formatDateOnly as renderDateOnly, formatDateTime as renderDateTime, isValidDateOnly, isValidDateTime, parseDateOnly } from "./date-format.js?v=20261014-date-format";
 
 // Keep API calls same-origin. Deployment-specific routing belongs to the reverse proxy.
@@ -15895,7 +15895,7 @@ async function renderAudit() {
       <div class="section-head"><div><h2>${escapeHtml(foundationT("app.systemActivity"))}</h2><p class="muted-text">${escapeHtml(foundationT("app.inline.theTrailRemainsAvailableEvenWhenTheOriginalAccount"))}</p></div><button class="button secondary" id="audit-refresh" type="button">${escapeHtml(foundationT("common.refresh"))}</button></div>
       <div class="form-grid audit-filters">
         <div class="field"><label for="audit-search">${escapeHtml(foundationT("app.findActivity"))}</label><input class="input" id="audit-search" placeholder="${escapeHtml(foundationT("app.activitySearchPlaceholder"))}"></div>
-        <div class="field"><label for="audit-section">${escapeHtml(foundationT("app.area"))}</label><select class="select" id="audit-section"><option value="">${escapeHtml(foundationT("app.inline.allAreas"))}</option><option value="User">${escapeHtml(foundationT("app.inline.employeeAccounts"))}</option><option value="Product">${escapeHtml(foundationT("navigation.catalog"))}</option><option value="Operation">${escapeHtml(foundationT("navigation.operations"))}</option><option value="Payment">${escapeHtml(foundationT("navigation.payments"))}</option><option value="SupplyShipment">${escapeHtml(foundationT("navigation.supply"))}</option><option value="Stocktake">${escapeHtml(foundationT("navigation.stocktake"))}</option><option value="ShopifyWebhookEvent">${escapeHtml(foundationT("navigation.integrations"))}</option></select></div>
+        <div class="field"><label for="audit-section">${escapeHtml(foundationT("app.area"))}</label><select class="select" id="audit-section"><option value="">${escapeHtml(foundationT("app.inline.allAreas"))}</option><option value="User">${escapeHtml(foundationT("app.inline.employeeAccounts"))}</option><option value="Product">${escapeHtml(foundationT("navigation.catalog"))}</option><option value="Operation">${escapeHtml(foundationT("navigation.operations"))}</option><option value="SystemSetting">${escapeHtml(foundationT("audit.entity.systemSettings"))}</option><option value="Payment">${escapeHtml(foundationT("navigation.payments"))}</option><option value="SupplyShipment">${escapeHtml(foundationT("navigation.supply"))}</option><option value="Stocktake">${escapeHtml(foundationT("navigation.stocktake"))}</option><option value="ShopifyWebhookEvent">${escapeHtml(foundationT("navigation.integrations"))}</option></select></div>
         <div class="field"><label for="audit-from">${escapeHtml(foundationT("payments.from"))}</label><input class="input" id="audit-from" type="date"></div>
         <div class="field"><label for="audit-to">${escapeHtml(foundationT("payments.to"))}</label><input class="input" id="audit-to" type="date"></div>
       </div>
@@ -15931,7 +15931,7 @@ async function loadAuditHistory() {
     ]);
     count.textContent = foundationT(result.totalCount === 1 ? "app.count.event" : "app.count.events", { count: result.totalCount });
     rows.innerHTML = result.items.length ? result.items.map((event) => `
-      <tr><td><bdi dir="ltr">${escapeHtml(formatDateTime(event.happenedAt))}</bdi></td><td><strong><bdi dir="auto">${escapeHtml(auditActorLabel(event))}</bdi></strong><br><span class="muted-text">${escapeHtml(auditActorRole(event.actorType))}</span></td><td><strong>${escapeHtml(auditSummaryText(event))}</strong></td><td><bdi dir="auto">${escapeHtml(auditRecordLabel(event))}</bdi></td><td>${escapeHtml(auditSectionLabel(event.section))}</td><td><button class="button secondary table-action" type="button" data-audit-detail="${escapeHtml(event.id)}">${escapeHtml(foundationT("app.inline.viewDetails"))}</button><button class="button secondary table-action" type="button" data-audit-source="${escapeHtml(event.id)}">${escapeHtml(foundationT("app.inline.openRecord"))}</button></td></tr>`).join("") : `<tr><td colspan="6">${escapeHtml(foundationT("app.inline.noAuditEventsMatchTheseFilters"))}</td></tr>`;
+      <tr><td><bdi dir="ltr">${escapeHtml(formatDateTime(event.happenedAt))}</bdi></td><td><strong><bdi dir="auto">${escapeHtml(auditActorLabel(event))}</bdi></strong><br><span class="muted-text">${escapeHtml(auditActorRole(event.actorType))}</span></td><td><strong>${escapeHtml(auditSummaryText(event))}</strong></td><td><bdi dir="auto">${escapeHtml(auditRecordLabel(event))}</bdi></td><td>${escapeHtml(auditSectionLabel(event.section))}</td><td><button class="button secondary table-action" type="button" data-audit-detail="${escapeHtml(event.id)}">${escapeHtml(foundationT("app.inline.viewDetails"))}</button>${canOpenAuditSource(event) ? `<button class="button secondary table-action" type="button" data-audit-source="${escapeHtml(event.id)}">${escapeHtml(foundationT("app.inline.openRecord"))}</button>` : ""}</td></tr>`).join("") : `<tr><td colspan="6">${escapeHtml(foundationT("app.inline.noAuditEventsMatchTheseFilters"))}</td></tr>`;
     rows.querySelectorAll("[data-audit-detail]").forEach((button) => button.addEventListener("click", () => showAuditDetail(button.dataset.auditDetail)));
     rows.querySelectorAll("[data-audit-source]").forEach((button) => button.addEventListener("click", () => openAuditSource(button.dataset.auditSource)));
     renderAuditPagination(result);
@@ -15940,6 +15940,13 @@ async function loadAuditHistory() {
     rows.innerHTML = `<tr><td colspan="6">${escapeHtml(foundationT("app.inline.couldNotLoadAuditHistory"))}</td></tr>`;
     notice(getFriendlyWorkspaceError(exception), "error");
   }
+}
+
+function canOpenAuditSource(event) {
+  const entityType = String(event?.entityType || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
+  const nonNavigable = ["system", "systemsetting", "replenishment", "alertrun", "shopifyreconciliation", "shopifyvariantmapping"];
+  return event?.canOpenRecord !== false && !nonNavigable.includes(entityType) &&
+    Boolean(event?.entityId) && event.entityId !== "00000000-0000-0000-0000-000000000000";
 }
 
 async function loadAuditUserDirectory() {
@@ -15974,7 +15981,7 @@ async function showAuditDetail(id) {
     const event = await request(`/api/v1/audit/${encodeURIComponent(id)}`);
     const changes = Array.isArray(event.changes) ? event.changes : [];
     const savedValues = changes.length ? `<div class="audit-change-list">${changes.map((change) => `<article class="audit-change"><strong>${escapeHtml(auditFieldLabel(change.field))}</strong>${change.before ? `<span>${escapeHtml(foundationT("audit.was"))}: <bdi dir="auto">${escapeHtml(auditChangeValue(event, change.field, change.before))}</bdi></span>` : ""}<span>${escapeHtml(foundationT(change.before ? "audit.now" : "audit.saved"))}: <bdi dir="auto">${escapeHtml(auditChangeValue(event, change.field, change.after || foundationT("audit.cleared")))}</bdi></span></article>`).join("")}</div>` : `<p class="muted-text audit-empty-values">${escapeHtml(foundationT("app.inline.noIndividualFieldValuesWereSavedForThisEvent"))}</p>`;
-    replaceMarkup(detail, `<div class="section-head"><div><p class="eyebrow">${escapeHtml(foundationT("app.recordedActivity"))}</p><h2>${escapeHtml(auditSummaryText(event))}</h2><p class="muted-text"><bdi dir="ltr">${escapeHtml(formatDateTime(event.happenedAt))}</bdi> ${escapeHtml(foundationT("app.by"))} <bdi dir="auto">${escapeHtml(auditActorLabel(event))}</bdi></p></div><button class="button secondary" type="button" id="audit-open-detail-source">${escapeHtml(foundationT("app.openRelatedRecord"))}</button></div><div class="detail-grid"><div><span>${escapeHtml(foundationT("app.record"))}</span><strong><bdi dir="auto">${escapeHtml(auditRecordLabel(event))}</bdi></strong></div><div><span>${escapeHtml(foundationT("app.performedBy"))}</span><strong><bdi dir="auto">${escapeHtml(auditActorLabel(event))}</bdi> · ${escapeHtml(auditActorRole(event.actorType))}</strong></div><div><span>${escapeHtml(foundationT("app.area"))}</span><strong>${escapeHtml(auditSectionLabel(event.section))}</strong></div><div><span>${escapeHtml(foundationT("payments.scope"))}</span><strong>${escapeHtml(event.entityType ? auditEntityLabel(event.entityType) : foundationT("app.systemActivity"))}</strong></div><div><span>${escapeHtml(foundationT("app.time"))}</span><strong><bdi dir="ltr">${escapeHtml(formatDateTime(event.happenedAt))}</bdi></strong></div>${event.stockDeltaApplied == null ? "" : `<div><span>${escapeHtml(foundationT("app.stockChange"))}</span><strong>${escapeHtml(String(event.stockDeltaApplied))}</strong></div>`}</div><section class="audit-saved-values"><h3>${escapeHtml(foundationT("app.savedValues"))}</h3><p class="muted-text">${escapeHtml(foundationT("app.activityValueExplanation"))}</p>${savedValues}</section>`);
+    replaceMarkup(detail, `<div class="section-head"><div><p class="eyebrow">${escapeHtml(foundationT("app.recordedActivity"))}</p><h2>${escapeHtml(auditSummaryText(event))}</h2><p class="muted-text"><bdi dir="ltr">${escapeHtml(formatDateTime(event.happenedAt))}</bdi> ${escapeHtml(foundationT("app.by"))} <bdi dir="auto">${escapeHtml(auditActorLabel(event))}</bdi></p></div>${canOpenAuditSource(event) ? `<button class="button secondary" type="button" id="audit-open-detail-source">${escapeHtml(foundationT("app.openRelatedRecord"))}</button>` : ""}</div><div class="detail-grid"><div><span>${escapeHtml(foundationT("app.record"))}</span><strong><bdi dir="auto">${escapeHtml(auditRecordLabel(event))}</bdi></strong></div><div><span>${escapeHtml(foundationT("app.performedBy"))}</span><strong><bdi dir="auto">${escapeHtml(auditActorLabel(event))}</bdi> · ${escapeHtml(auditActorRole(event.actorType))}</strong></div><div><span>${escapeHtml(foundationT("app.area"))}</span><strong>${escapeHtml(auditSectionLabel(event.section))}</strong></div><div><span>${escapeHtml(foundationT("payments.scope"))}</span><strong>${escapeHtml(event.entityType ? auditEntityLabel(event.entityType) : foundationT("app.systemActivity"))}</strong></div><div><span>${escapeHtml(foundationT("app.time"))}</span><strong><bdi dir="ltr">${escapeHtml(formatDateTime(event.happenedAt))}</bdi></strong></div>${event.stockDeltaApplied == null ? "" : `<div><span>${escapeHtml(foundationT("app.stockChange"))}</span><strong>${escapeHtml(String(event.stockDeltaApplied))}</strong></div>`}</div><section class="audit-saved-values"><h3>${escapeHtml(foundationT("app.savedValues"))}</h3><p class="muted-text">${escapeHtml(foundationT("app.activityValueExplanation"))}</p>${savedValues}</section>`);
     document.getElementById("audit-open-detail-source")?.addEventListener("click", () => openAuditSource(event.id));
   } catch (exception) {
     detail.innerHTML = `<h2>${escapeHtml(foundationT("app.inline.eventDetail"))}</h2><p class="form-error">${escapeHtml(getFriendlyWorkspaceError(exception))}</p>`;
@@ -15996,6 +16003,20 @@ function auditSummaryText(event) {
   if (String(event?.entityType || "").toLowerCase() === "user" && ["login", "logout"].includes(action)) {
     const key = action === "login" ? "audit.summary.signedIn" : "audit.summary.signedOut";
     return foundationT(key, { record: auditRecordLabel(event) });
+  }
+  const rawSummary = String(event?.summary || "").trim();
+  const systemSummaries = {
+    "Enabled automatic replenishment schedule.": "audit.summary.enabledReplenishmentSchedule",
+    "Disabled automatic replenishment schedule.": "audit.summary.disabledReplenishmentSchedule",
+    "Updated COD charge settings.": "audit.summary.updatedCodChargeSettings",
+    "Ran target replenishment.": "audit.summary.targetReplenishmentRan",
+    "Updated merchant classification settings.": "audit.summary.updatedMerchantClassificationSettings",
+    "Updated merchant expiry recall settings.": "audit.summary.updatedMerchantExpiryRecallSettings"
+  };
+  if (systemSummaries[rawSummary]) return foundationT(systemSummaries[rawSummary]);
+  const exportSummary = rawSummary.match(/^Exported (.+)\.$/i);
+  if (exportSummary && String(event?.entityType || "").toLowerCase() === "export") {
+    return foundationT("audit.summary.reportExported", { report: reportExportTypeLabel(exportSummary[1]) });
   }
   const summary = displaySafeText(event.summary || auditSummaryFallback(event), "AUD");
   const employeeCreated = summary.match(/^Created employee account (.+)\.$/);
@@ -16078,7 +16099,7 @@ function auditActorLabel(event) {
 }
 
 function auditEntityLabel(entityType) {
-  const keys = { user: "audit.entity.employee", employee: "audit.entity.employee", product: "app.product", sku: "app.sku", brand: "app.catalogBrand", category: "app.catalogCategory", operation: "navigation.operations", payment: "navigation.payments", paymentlog: "navigation.payments", supplyshipment: "audit.entity.supplyShipment", inventoryreceipt: "audit.entity.inventoryReceipt", stocktake: "navigation.stocktake", stocktakesession: "navigation.stocktake", shopifywebhookevent: "routes.integrations.title", shopifyevent: "routes.integrations.title", merchant: "customer.merchant", inventorybatch: "notifications.action.inventoryBatch", stockbalance: "app.inline.stockBalance", location: "app.inline.location", notification: "routes.notifications.title", export: "navigation.reports", skuvariant: "app.sku" };
+  const keys = { user: "audit.entity.employee", employee: "audit.entity.employee", product: "app.product", sku: "app.sku", brand: "app.catalogBrand", category: "app.catalogCategory", operation: "navigation.operations", payment: "navigation.payments", paymentlog: "navigation.payments", supplyshipment: "audit.entity.supplyShipment", inventoryreceipt: "audit.entity.inventoryReceipt", stocktake: "navigation.stocktake", stocktakesession: "navigation.stocktake", shopifywebhookevent: "routes.integrations.title", shopifyevent: "routes.integrations.title", merchant: "customer.merchant", inventorybatch: "notifications.action.inventoryBatch", stockbalance: "app.inline.stockBalance", location: "app.inline.location", notification: "routes.notifications.title", export: "navigation.reports", systemsetting: "audit.entity.systemSettings", replenishment: "audit.entity.replenishment", alertrun: "audit.entity.alertRun", skuvariant: "app.sku" };
   const key = keys[String(entityType || "").replace(/[^a-z0-9]/gi, "").toLowerCase()];
   return key ? foundationT(key) : (currentLanguage === "ar" ? foundationT("audit.entity.record") : humanizeSystemName(entityType) || foundationT("audit.entity.record"));
 }
@@ -16092,6 +16113,16 @@ function auditRecordLabel(event) {
     return auditUnavailableUser(raw);
   }
   if (!raw || uuidPattern.test(raw)) return contextualReference({ businessReference: raw, prefix: referencePrefix(event?.entityType), language: currentLanguage });
+  const systemRecords = {
+    "automatic replenishment schedule": "audit.record.automaticReplenishmentSchedule",
+    "cod charge settings": "audit.record.codChargeSettings",
+    "target replenishment run": "audit.record.targetReplenishmentRun",
+    "merchant classification settings": "audit.record.merchantClassificationSettings",
+    "merchant expiry recall settings": "audit.record.merchantExpiryRecallSettings"
+  };
+  const recordKey = systemRecords[raw.toLowerCase()];
+  if (recordKey) return foundationT(recordKey);
+  if (String(event?.entityType || "").toLowerCase() === "export") return reportExportTypeLabel(raw);
   if (currentLanguage === "ar") {
     const systemRefMatch = raw.match(/^system(?:\s+((?:REF|AUD|USR|OP|PAY|SUP|STK|NTF|SKU|PRD|BRD|CAT|MER|REP|BAT|LOC)-[A-Z0-9-]+))?$/i);
     if (systemRefMatch) {
@@ -16171,6 +16202,12 @@ function auditFieldLabel(field) {
     accountid: "audit.field.account", direction: "audit.field.direction",
     sellmode: "audit.field.sellMode", durationunit: "audit.field.durationUnit"
   };
+  Object.assign(keys, {
+    enabled: "audit.field.enabled", settingkey: "audit.field.settingKey", flatamount: "audit.field.flatAmount",
+    disposition: "audit.field.disposition", reporttype: "audit.field.reportType", createdoperations: "audit.field.createdOperations",
+    uncoveredquantity: "audit.field.uncoveredQuantity", thresholdvalue: "audit.field.thresholdValue", thresholdunit: "audit.field.thresholdUnit",
+    acknowledgesalesvariance: "audit.field.salesVarianceAcknowledged", discrepancyreason: "audit.field.salesVarianceReason", isread: "audit.field.isRead"
+  });
   const key = keys[raw.replace(/[^a-z0-9]/gi, "").toLowerCase()];
   if (key) return foundationT(key);
   const words = humanizeSystemName(raw);
@@ -16185,6 +16222,19 @@ function auditChangeValue(event, field, value) {
   if (name === "isactive" || name === "active") {
     const active = ["true", "1", "active"].includes(raw.trim().toLowerCase());
     return stockSystemValueLabel(active ? "Active" : "Inactive", "status");
+  }
+  const normalizedValue = raw.trim().toLowerCase();
+  if (raw.trim() === "Cleared") return foundationT("audit.cleared");
+  if (name === "enabled" && (normalizedValue === "true" || normalizedValue === "false")) {
+    return foundationT(normalizedValue === "true" ? "audit.value.enabled" : "audit.value.disabled");
+  }
+  if (name === "disposition") {
+    const dispositionKeys = { companyretained: "audit.value.companyRetained", courierpassthrough: "audit.value.courierPassThrough" };
+    if (dispositionKeys[normalizedValue]) return foundationT(dispositionKeys[normalizedValue]);
+  }
+  if (name === "reporttype") return reportExportTypeLabel(raw);
+  if (normalizedValue === "true" || normalizedValue === "false") {
+    return foundationT(normalizedValue === "true" ? "audit.value.yes" : "audit.value.no");
   }
   if (uuidPattern.test(raw)) {
     const userName = auditUserName(auditUserById(raw));

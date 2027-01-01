@@ -39,3 +39,62 @@ test("Audit history labels sign-in and sign-out and resolves user UUIDs", async 
   await expect(page.locator("#audit-detail")).toContainText("تم تسجيل الدخول: Amina Saleh");
   await expect(page.locator("#audit-detail")).not.toContainText(userId);
 });
+
+test("Audit history localizes settings and hides unresolved source navigation", async ({ page }) => {
+  const userId = "11111111-1111-1111-1111-111111111111";
+  const eventId = "44444444-4444-4444-4444-444444444444";
+  const legacyEventId = "55555555-5555-5555-5555-555555555555";
+  const event = {
+    id: eventId,
+    entityType: "SystemSetting",
+    entityId: "00000000-0000-0000-0000-000000000000",
+    action: "Updated",
+    actorName: "Amina Saleh",
+    actorType: "Admin",
+    actorId: userId,
+    happenedAt: "2027-01-01T20:21:11Z",
+    section: "inventory",
+    summary: "Disabled automatic replenishment schedule.",
+    recordName: "Automatic replenishment schedule",
+    canOpenRecord: false,
+    changes: [{ field: "Enabled", before: "True", after: "False" }]
+  };
+  const legacyEvent = { ...event, id: legacyEventId, changes: [{ field: "Enabled", after: "False" }] };
+
+  await page.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    const json = (body) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    if (url.pathname === "/health") return json({ status: "Healthy" });
+    if (url.pathname === "/api/v1/auth/refresh") return json({ accessToken: "audit-settings-test", user: { userId, username: "amina", fullName: "Amina Saleh", role: "Admin" } });
+    if (url.pathname === "/api/v1/notifications/unread-count") return json({ count: 0 });
+    if (url.pathname === "/api/v1/users") return json([{ id: userId, username: "amina", fullName: "Amina Saleh", role: "Admin", isActive: true }]);
+    if (url.pathname === "/api/v1/audit") return json({ items: [event, legacyEvent], page: 1, pageSize: 50, totalCount: 2 });
+    if (url.pathname === `/api/v1/audit/${eventId}`) return json(event);
+    if (url.pathname === `/api/v1/audit/${legacyEventId}`) return json(legacyEvent);
+    if (url.pathname.startsWith("/api/")) return json({ items: [], totalCount: 0 });
+    return route.continue();
+  });
+
+  await page.goto("/en/#/audit", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("#audit-rows")).toContainText("Disabled automatic replenishment schedule.");
+  await expect(page.locator("#audit-rows [data-audit-source]")).toHaveCount(0);
+  await page.locator(`[data-audit-detail="${eventId}"]`).click();
+  await expect(page.locator("#audit-detail")).toContainText("Enabled");
+  await expect(page.locator("#audit-detail")).toContainText("Disabled");
+  await expect(page.locator("#audit-open-detail-source")).toHaveCount(0);
+
+  await page.goto("/ar/#/audit", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("#audit-rows")).toContainText("تم إيقاف جدولة التزويد التلقائي.");
+  await expect(page.locator("#audit-rows")).toContainText("جدولة التزويد التلقائي");
+  await expect(page.locator("#audit-rows [data-audit-source]")).toHaveCount(0);
+  await page.locator(`[data-audit-detail="${eventId}"]`).click();
+  await expect(page.locator("#audit-detail")).toContainText("التفعيل");
+  await expect(page.locator("#audit-detail")).toContainText("كان: مفعّل");
+  await expect(page.locator("#audit-detail")).toContainText("أصبح: معطّل");
+  await expect(page.locator("#audit-detail")).not.toContainText("False");
+  await expect(page.locator("#audit-detail")).not.toContainText("True");
+  await expect(page.locator("#audit-detail")).not.toContainText("OP-E59X-WCMM-5LHS-8XBR");
+  await expect(page.locator("#audit-open-detail-source")).toHaveCount(0);
+  await page.locator(`[data-audit-detail="${legacyEventId}"]`).click();
+  await expect(page.locator("#audit-detail")).toContainText("المحفوظ: معطّل");
+});

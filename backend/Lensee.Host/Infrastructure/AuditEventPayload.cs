@@ -8,10 +8,14 @@ public static class AuditEventPayload
 {
     private static readonly string[] SensitiveNames = ["password", "token", "secret", "hash", "payload"];
 
-    public static object FromRequest(string action, string entityType, Guid entityId, string? body)
+    public static object FromRequest(string action, string entityType, Guid entityId, string? body, bool includeEntityReference = true)
     {
         var values = ParseBusinessValues(body);
-        var recordName = FindRecordName(values) ?? $"{DisplayEntity(entityType)} {FriendlyReference(entityType, entityId)}";
+        var recordName = FindRecordName(values) ?? DisplayEntity(entityType);
+        if (includeEntityReference && entityId != Guid.Empty && entityType is not ("System" or "SystemSetting" or "Replenishment" or "AlertRun"))
+        {
+            recordName = $"{recordName} {FriendlyReference(entityType, entityId)}";
+        }
         return new
         {
             Summary = $"{action} {recordName}.",
@@ -31,6 +35,10 @@ public static class AuditEventPayload
         "Stocktake" => "stocktake",
         "InventoryReceipt" => "inventory receipt",
         "Notification" => "notification",
+        "SystemSetting" => "system setting",
+        "Replenishment" => "target replenishment",
+        "AlertRun" => "alert check",
+        "Export" => "report export",
         "ShopifyWebhookEvent" => "Shopify event",
         _ => SplitWords(value).ToLowerInvariant()
     };

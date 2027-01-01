@@ -90,15 +90,29 @@ public static class MerchantExpiryRecallEndpoints
     private static async Task<IResult> UpdateConfigAsync(
         MerchantExpiryRecallConfigRequest request,
         MerchantExpiryRecallService service,
+        IAuditLogWriter auditLogWriter,
         CancellationToken cancellationToken)
     {
         try
         {
-            return Results.Ok(await service.UpdateConfigAsync(
+            var before = await service.GetConfigAsync(cancellationToken);
+            var after = await service.UpdateConfigAsync(
                 request.ThresholdValue,
                 request.ThresholdUnit,
                 request.IsActive,
-                cancellationToken));
+                cancellationToken);
+            await auditLogWriter.WriteAsync("SystemSetting", Guid.Empty, "Updated", new
+            {
+                Summary = "Updated merchant expiry recall settings.",
+                RecordName = "Merchant expiry recall settings",
+                Changes = new[]
+                {
+                    new { Field = "Threshold Value", Before = (string?)before.ThresholdValue.ToString(), After = (string?)after.ThresholdValue.ToString() },
+                    new { Field = "Threshold Unit", Before = (string?)before.ThresholdUnit, After = (string?)after.ThresholdUnit },
+                    new { Field = "Is Active", Before = (string?)before.IsActive.ToString(), After = (string?)after.IsActive.ToString() }
+                }
+            }, cancellationToken: cancellationToken);
+            return Results.Ok(after);
         }
         catch (ArgumentException)
         {

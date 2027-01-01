@@ -8,6 +8,7 @@ using Lensee.Modules.Inventory.Data;
 using Lensee.Modules.Notifications.Data;
 using Lensee.Modules.Operations.Data;
 using Lensee.Modules.Payments.Data;
+using Lensee.Modules.Reporting.Data;
 using Microsoft.EntityFrameworkCore;
 
 namespace Lensee.Host.Infrastructure;
@@ -76,6 +77,7 @@ public sealed partial class BusinessReferenceResolver(
         var byNorm = distinct.GroupBy(x => NormalizeType(x.EntityType)).ToDictionary(g => g.Key, g => g.ToList());
 
         await ResolveOperationsAsync(byNorm, result, cancellationToken);
+        await ResolveReportingAsync(byNorm, result, cancellationToken);
         await ResolvePaymentsAsync(byNorm, result, cancellationToken);
         await ResolveCrmAsync(byNorm, result, cancellationToken);
         await ResolveNotificationsAsync(byNorm, result, cancellationToken);
@@ -83,6 +85,7 @@ public sealed partial class BusinessReferenceResolver(
         await ResolveIdentityAsync(byNorm, result, cancellationToken);
         await ResolveCatalogAsync(byNorm, result, cancellationToken);
         await ResolveInventoryAsync(byNorm, result, cancellationToken);
+        await ResolveInventoryTargetsAsync(byNorm, result, cancellationToken);
 
         return result;
     }
@@ -616,6 +619,67 @@ public sealed partial class BusinessReferenceResolver(
         }
     }
 
+    private async Task ResolveReportingAsync(
+        Dictionary<string, List<(string EntityType, Guid EntityId)>> byNorm,
+        Dictionary<(string, Guid), ResolvedBusinessReference> result,
+        CancellationToken cancellationToken)
+    {
+        if (!byNorm.TryGetValue("export", out var exportItems) && !byNorm.TryGetValue("exportlog", out exportItems)) return;
+        var db = services.GetService<ReportingDbContext>();
+        if (db is null) return;
+        try
+        {
+            var ids = exportItems.Select(x => x.EntityId).Distinct().ToArray();
+            var map = await db.ExportLogs.AsNoTracking()
+                .Where(x => ids.Contains(x.Id))
+                .ToDictionaryAsync(x => x.Id, x => x.ReportType, cancellationToken);
+            foreach (var item in exportItems)
+            {
+                if (map.TryGetValue(item.EntityId, out var reportType) && !string.IsNullOrWhiteSpace(reportType))
+                    result[item] = new ResolvedBusinessReference(reportType);
+            }
+        }
+        catch
+        {
+            // Ignore in narrow unit test hosts where ReportingDbContext is not configured.
+        }
+    }
+
+    private async Task ResolveInventoryTargetsAsync(
+        Dictionary<string, List<(string EntityType, Guid EntityId)>> byNorm,
+        Dictionary<(string, Guid), ResolvedBusinessReference> result,
+        CancellationToken cancellationToken)
+    {
+        var db = services.GetService<InventoryDbContext>();
+        if (db is null) return;
+        try
+        {
+            if (byNorm.TryGetValue("stockbalance", out var balances))
+            {
+                var ids = balances.Select(x => x.EntityId).Distinct().ToArray();
+                var existing = await db.StockBalances.AsNoTracking().Where(x => ids.Contains(x.Id)).Select(x => x.Id).ToListAsync(cancellationToken);
+                foreach (var item in balances.Where(x => existing.Contains(x.EntityId)))
+                    result[item] = new ResolvedBusinessReference("Stock balance");
+            }
+
+            if (byNorm.TryGetValue("inventorybatch", out var batches))
+            {
+                var ids = batches.Select(x => x.EntityId).Distinct().ToArray();
+                var map = await db.InventoryBatches.AsNoTracking().Where(x => ids.Contains(x.Id))
+                    .ToDictionaryAsync(x => x.Id, x => x.LotNumber, cancellationToken);
+                foreach (var item in batches)
+                {
+                    if (map.TryGetValue(item.EntityId, out var lotNumber))
+                        result[item] = new ResolvedBusinessReference(string.IsNullOrWhiteSpace(lotNumber) ? "Inventory batch" : lotNumber);
+                }
+            }
+        }
+        catch
+        {
+            // Ignore in narrow unit test hosts where InventoryDbContext is not configured.
+        }
+    }
+
     private static string NormalizeType(string entityType) => entityType.Trim().ToLowerInvariant() switch
     {
         "operation" or "operationlog" or "operationline" => "operation",
@@ -639,6 +703,7 @@ public sealed partial class BusinessReferenceResolver(
         "brand" => "brand",
         "category" => "category",
         "location" or "warehouse" => "location",
+        "export" or "exportlog" or "reports" => "export",
         _ => entityType.Trim().ToLowerInvariant()
     };
 }

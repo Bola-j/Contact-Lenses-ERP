@@ -79,6 +79,108 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
     }
 
     [Fact]
+    public async Task ReplenishmentScheduleWritesNonNavigableSystemSettingAudit()
+    {
+        using var factory = new OperationsEndpointFactory(useRealAuditWriter: true);
+        await factory.SeedAsync();
+        var userId = Guid.NewGuid();
+        using (var scope = factory.Services.CreateScope())
+        {
+            var identity = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
+            identity.Users.Add(new Lensee.Modules.Identity.Data.User
+            {
+                Id = userId,
+                Username = $"schedule-admin-{userId:N}",
+                PasswordHash = "test",
+                FullName = "Schedule Admin",
+                Role = LenseeRoles.Admin,
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow
+            });
+            await identity.SaveChangesAsync();
+        }
+
+        using var client = factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, userId, LenseePermissions.SettingsWrite, LenseePermissions.AuditRead);
+        var updated = await client.PutAsJsonAsync("/api/v1/operations/replenishment/schedule", new { enabled = false });
+        Guid auditId;
+
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var identity = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
+            var audit = await identity.AuditLogs.SingleAsync(value => value.EntityType == "SystemSetting");
+            auditId = audit.Id;
+            Assert.Equal(Guid.Empty, audit.EntityId);
+            Assert.Contains("Disabled automatic replenishment schedule.", audit.ChangedFields);
+            Assert.Contains("Automatic replenishment schedule", audit.ChangedFields);
+        }
+
+        using var navigation = await client.GetAsync($"/api/v1/audit/{auditId}/navigation-reference");
+        Assert.Equal(HttpStatusCode.NotFound, navigation.StatusCode);
+    }
+
+    [Fact]
+    public async Task NotificationReadActionsDoNotWriteAuditEvents()
+    {
+        using var factory = new OperationsEndpointFactory(useRealAuditWriter: true);
+        await factory.SeedAsync();
+        var userId = Guid.NewGuid();
+        var notificationId = Guid.NewGuid();
+        var readAllNotificationId = Guid.NewGuid();
+        using (var scope = factory.Services.CreateScope())
+        {
+            var identity = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
+            identity.Users.Add(new Lensee.Modules.Identity.Data.User
+            {
+                Id = userId,
+                Username = $"notification-admin-{userId:N}",
+                PasswordHash = "test",
+                FullName = "Notification Admin",
+                Role = LenseeRoles.Admin,
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow
+            });
+            await identity.SaveChangesAsync();
+
+            var notifications = scope.ServiceProvider.GetRequiredService<NotificationsDbContext>();
+            notifications.NotificationLogs.Add(new NotificationLog
+            {
+                Id = notificationId,
+                AlertType = "LowStock",
+                Message = "Read-state regression fixture.",
+                TargetRole = LenseeRoles.Admin,
+                Channel = "InApp",
+                CreatedAt = DateTime.UtcNow
+            });
+            notifications.NotificationLogs.Add(new NotificationLog
+            {
+                Id = readAllNotificationId,
+                AlertType = "LowStock",
+                Message = "Read-all regression fixture.",
+                TargetRole = LenseeRoles.Admin,
+                Channel = "InApp",
+                CreatedAt = DateTime.UtcNow
+            });
+            await notifications.SaveChangesAsync();
+        }
+
+        using var client = factory.CreateClient();
+        client.AuthorizeAs(LenseeRoles.Admin, userId);
+        var readOne = await client.PatchAsync($"/api/v1/notifications/{notificationId}/read", null);
+        var readAll = await client.PatchAsync("/api/v1/notifications/read-all", null);
+
+        Assert.Equal(HttpStatusCode.OK, readOne.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, readAll.StatusCode);
+        using var verificationScope = factory.Services.CreateScope();
+        var verificationDb = verificationScope.ServiceProvider.GetRequiredService<IdentityDbContext>();
+        Assert.Empty(await verificationDb.AuditLogs.ToListAsync());
+        var notificationsAfterRead = verificationScope.ServiceProvider.GetRequiredService<NotificationsDbContext>();
+        Assert.True((await notificationsAfterRead.NotificationLogs.SingleAsync(value => value.Id == notificationId)).IsRead);
+        Assert.True((await notificationsAfterRead.NotificationLogs.SingleAsync(value => value.Id == readAllNotificationId)).IsRead);
+    }
+
+    [Fact]
     public async Task OperationCostDetails_RequiresSupplyCostPermissionAndKeepsGenericResponsesCostFree()
     {
         var seed = await _factory.SeedAsync();

@@ -168,10 +168,15 @@ public static class NotificationsEndpoints
         ICurrentUser currentUser,
         CancellationToken cancellationToken)
     {
-        await VisibleNotifications(dbContext, currentUser)
+        var unread = await VisibleNotifications(dbContext, currentUser)
             .Where(notification => !notification.IsRead)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(notification => notification.IsRead, true), cancellationToken);
+            .ToListAsync(cancellationToken);
+        foreach (var notification in unread)
+        {
+            notification.IsRead = true;
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
         return Results.Ok(new UnreadCountResponse(0));
     }
 

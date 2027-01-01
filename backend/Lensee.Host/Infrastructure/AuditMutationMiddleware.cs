@@ -8,11 +8,6 @@ namespace Lensee.Host.Infrastructure;
 public sealed class AuditMutationMiddleware
 {
     public const string AuditWrittenItemKey = "lensee.audit-written";
-    private static readonly HashSet<string> IgnoredPaths = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "/api/v1/auth/refresh"
-    };
-
     private readonly RequestDelegate _next;
 
     public AuditMutationMiddleware(RequestDelegate next) => _next = next;
@@ -37,7 +32,8 @@ public sealed class AuditMutationMiddleware
             Guid.TryParse(lastSegment, out parsedId);
         }
 
-        var entityId = parsedId != Guid.Empty
+        var hasEntityId = parsedId != Guid.Empty;
+        var entityId = hasEntityId
             ? parsedId
             : CreateEventId(context.TraceIdentifier, context.Request.Method, context.Request.Path);
         var entityType = EntityTypeFromPath(context.Request.Path);
@@ -47,7 +43,7 @@ public sealed class AuditMutationMiddleware
             entityType,
             entityId,
             action,
-            AuditEventPayload.FromRequest(action, entityType, entityId, requestBody),
+            AuditEventPayload.FromRequest(action, entityType, entityId, requestBody, includeEntityReference: hasEntityId),
             cancellationToken: context.RequestAborted);
     }
 
@@ -67,13 +63,34 @@ public sealed class AuditMutationMiddleware
 
     private static bool IsSuccessfulMutation(HttpContext context) =>
         context.Request.Path.StartsWithSegments("/api/v1") &&
-        !IgnoredPaths.Contains(context.Request.Path.Value ?? string.Empty) &&
+        !IsIgnoredRequest(context) &&
         context.Request.Method is "POST" or "PUT" or "PATCH" or "DELETE" &&
         context.Response.StatusCode is >= StatusCodes.Status200OK and < StatusCodes.Status300MultipleChoices;
+
+    private static bool IsIgnoredRequest(HttpContext context)
+    {
+        var path = context.Request.Path;
+        if (path.Equals("/api/v1/auth/refresh", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!context.Request.Method.Equals("PATCH", StringComparison.OrdinalIgnoreCase)) return false;
+        if (path.Equals("/api/v1/notifications/read-all", StringComparison.OrdinalIgnoreCase)) return true;
+        var segments = (path.Value ?? string.Empty).Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return segments.Length == 5 &&
+            segments[0].Equals("api", StringComparison.OrdinalIgnoreCase) &&
+            segments[1].Equals("v1", StringComparison.OrdinalIgnoreCase) &&
+            segments[2].Equals("notifications", StringComparison.OrdinalIgnoreCase) &&
+            Guid.TryParse(segments[3], out _) &&
+            segments[4].Equals("read", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static string EntityTypeFromPath(PathString path)
     {
         var value = path.Value ?? string.Empty;
+        if (value.Contains("/operations/replenishment/schedule", StringComparison.OrdinalIgnoreCase)) return "SystemSetting";
+        if (value.Contains("/operations/replenishment", StringComparison.OrdinalIgnoreCase)) return "Replenishment";
+        if (value.Contains("/operations/cod-charge-settings", StringComparison.OrdinalIgnoreCase)) return "SystemSetting";
+        if (value.Contains("/payments/merchant-account-classification-settings", StringComparison.OrdinalIgnoreCase)) return "SystemSetting";
+        if (value.Contains("/alerts/config/", StringComparison.OrdinalIgnoreCase)) return "SystemSetting";
+        if (value.Contains("/alerts/run/", StringComparison.OrdinalIgnoreCase)) return "AlertRun";
         if (value.Contains("/crm/merchants", StringComparison.OrdinalIgnoreCase)) return "Merchant";
         if (value.Contains("/crm/representatives", StringComparison.OrdinalIgnoreCase)) return "Representative";
         if (value.Contains("/inventory/receipts", StringComparison.OrdinalIgnoreCase)) return "InventoryReceipt";
