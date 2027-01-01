@@ -50,8 +50,14 @@ public sealed class MerchantBatchHistoryServiceTests
         line.EntryMode = "Pieces";
         line.PieceAllocations.Add(new OperationLinePieceAllocation
         {
-            Id = Guid.NewGuid(), OperationLineId = line.Id, OpenedPieceLotId = Guid.NewGuid(), IssuedPieceQuantity = 3,
-            PiecesPerPackSnapshot = 10, PieceIssueTransactionId = Guid.NewGuid(), LotNumber = "LOT-A", ExpiryDate = expiry
+            Id = Guid.NewGuid(),
+            OperationLineId = line.Id,
+            OpenedPieceLotId = Guid.NewGuid(),
+            IssuedPieceQuantity = 3,
+            PiecesPerPackSnapshot = 10,
+            PieceIssueTransactionId = Guid.NewGuid(),
+            LotNumber = "LOT-A",
+            ExpiryDate = expiry
         });
         db.OperationLogs.Add(sale);
         await db.SaveChangesAsync();
@@ -77,15 +83,27 @@ public sealed class MerchantBatchHistoryServiceTests
         var returnLine = returned.OperationLines.Single();
         returnLine.SourceAllocations.Add(new OperationLineSourceAllocation
         {
-            Id = Guid.NewGuid(), TargetOperationLineId = returnLine.Id, SourceOperationId = saleOne.Id,
-            SourceOperationLineId = saleOne.OperationLines.Single().Id, SkuId = skuId, EntryMode = "Pieces", Quantity = 1,
-            LotNumber = "LOT-A", ExpiryDate = expiry
+            Id = Guid.NewGuid(),
+            TargetOperationLineId = returnLine.Id,
+            SourceOperationId = saleOne.Id,
+            SourceOperationLineId = saleOne.OperationLines.Single().Id,
+            SkuId = skuId,
+            EntryMode = "Pieces",
+            Quantity = 1,
+            LotNumber = "LOT-A",
+            ExpiryDate = expiry
         });
         returnLine.SourceAllocations.Add(new OperationLineSourceAllocation
         {
-            Id = Guid.NewGuid(), TargetOperationLineId = returnLine.Id, SourceOperationId = saleTwo.Id,
-            SourceOperationLineId = saleTwo.OperationLines.Single().Id, SkuId = skuId, EntryMode = "Pieces", Quantity = 2,
-            LotNumber = "LOT-B", ExpiryDate = expiry
+            Id = Guid.NewGuid(),
+            TargetOperationLineId = returnLine.Id,
+            SourceOperationId = saleTwo.Id,
+            SourceOperationLineId = saleTwo.OperationLines.Single().Id,
+            SkuId = skuId,
+            EntryMode = "Pieces",
+            Quantity = 2,
+            LotNumber = "LOT-B",
+            ExpiryDate = expiry
         });
         db.OperationLogs.AddRange(saleOne, saleTwo, returned);
         await db.SaveChangesAsync();
@@ -117,9 +135,16 @@ public sealed class MerchantBatchHistoryServiceTests
         {
             exchange.OperationLines.Add(new OperationLine
             {
-                Id = Guid.NewGuid(), OperationId = exchange.Id, SkuId = sku, ProductNameSnapshot = "Product",
-                SkuCodeSnapshot = "SKU", Section = "ChangeIn", Quantity = 4, EntryMode = "Pieces",
-                LotNumber = "REPLACEMENT", ExpiryDate = expiry.AddMonths(1)
+                Id = Guid.NewGuid(),
+                OperationId = exchange.Id,
+                SkuId = sku,
+                ProductNameSnapshot = "Product",
+                SkuCodeSnapshot = "SKU",
+                Section = "ChangeIn",
+                Quantity = 4,
+                EntryMode = "Pieces",
+                LotNumber = "REPLACEMENT",
+                ExpiryDate = expiry.AddMonths(1)
             });
         }
         db.OperationLogs.AddRange(Sale("SALE", merchant, sku, "LOT-A", expiry, 1, 10), first, second,
@@ -138,14 +163,28 @@ public sealed class MerchantBatchHistoryServiceTests
     {
         var operation = new OperationLog
         {
-            Id = Guid.NewGuid(), OperationNumber = number, OperationType = "WholesaleSale", Status = "Completed",
-            ClientId = merchantId, CreatedBy = Guid.NewGuid(), CreatedAt = new DateTime(2026, 1, 1), ConfirmedAt = new DateTime(2026, 1, 1)
+            Id = Guid.NewGuid(),
+            OperationNumber = number,
+            OperationType = "WholesaleSale",
+            Status = "Completed",
+            ClientId = merchantId,
+            CreatedBy = Guid.NewGuid(),
+            CreatedAt = new DateTime(2026, 1, 1),
+            ConfirmedAt = new DateTime(2026, 1, 1)
         };
         operation.OperationLines.Add(new OperationLine
         {
-            Id = Guid.NewGuid(), OperationId = operation.Id, SkuId = skuId, ProductNameSnapshot = "Product", SkuCodeSnapshot = "SKU",
-            Section = "Main", Quantity = quantity, EntryMode = "Packs", PiecesPerPackSnapshot = packSize,
-            LotNumber = lot, ExpiryDate = expiry
+            Id = Guid.NewGuid(),
+            OperationId = operation.Id,
+            SkuId = skuId,
+            ProductNameSnapshot = "Product",
+            SkuCodeSnapshot = "SKU",
+            Section = "Main",
+            Quantity = quantity,
+            EntryMode = "Packs",
+            PiecesPerPackSnapshot = packSize,
+            LotNumber = lot,
+            ExpiryDate = expiry
         });
         return operation;
     }
@@ -154,13 +193,27 @@ public sealed class MerchantBatchHistoryServiceTests
     {
         var operation = new OperationLog
         {
-            Id = Guid.NewGuid(), OperationNumber = number, OperationType = "Return", Status = "Confirmed",
-            ClientId = merchantId, CreatedBy = Guid.NewGuid(), CreatedAt = new DateTime(2026, 2, 1), ConfirmedAt = new DateTime(2026, 2, 1)
+            Id = Guid.NewGuid(),
+            OperationNumber = number,
+            OperationType = "Return",
+            Status = "Confirmed",
+            ClientId = merchantId,
+            CreatedBy = Guid.NewGuid(),
+            CreatedAt = new DateTime(2026, 2, 1),
+            ConfirmedAt = new DateTime(2026, 2, 1)
         };
         operation.OperationLines.Add(new OperationLine
         {
-            Id = Guid.NewGuid(), OperationId = operation.Id, SkuId = skuId, ProductNameSnapshot = "Product", SkuCodeSnapshot = "SKU",
-            Section = "Main", Quantity = quantity, EntryMode = "Pieces", LotNumber = lot, ExpiryDate = expiry
+            Id = Guid.NewGuid(),
+            OperationId = operation.Id,
+            SkuId = skuId,
+            ProductNameSnapshot = "Product",
+            SkuCodeSnapshot = "SKU",
+            Section = "Main",
+            Quantity = quantity,
+            EntryMode = "Pieces",
+            LotNumber = lot,
+            ExpiryDate = expiry
         });
         return operation;
     }

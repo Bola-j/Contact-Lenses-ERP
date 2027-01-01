@@ -79,7 +79,13 @@ public sealed class BusinessReferenceResolverTests
     {
         var dbSuffix = Guid.NewGuid().ToString("N");
 
-        await using var crmDb = new CrmDbContext(new DbContextOptionsBuilder<CrmDbContext>().UseInMemoryDatabase($"crm-{dbSuffix}").Options);
+        await using var priorCrmDb = new CrmDbContext(new DbContextOptionsBuilder<CrmDbContext>().UseInMemoryDatabase($"crm-prior-{dbSuffix}").Options);
+        priorCrmDb.Merchants.Add(new Merchant { Id = Guid.NewGuid(), BusinessName = "Prior Optics", ContactPersonName = "Prior", BusinessType = "Retail", Status = "Active", PhoneNumbers = [], CreatedAt = DateTime.UtcNow });
+        priorCrmDb.Representatives.Add(new Representative { Id = Guid.NewGuid(), Name = "Prior Rep", Type = "Sales", Status = "Active", PhoneNumbers = [] });
+        await priorCrmDb.SaveChangesAsync();
+
+        var crmOptions = new DbContextOptionsBuilder<CrmDbContext>().UseInMemoryDatabase($"crm-{dbSuffix}").Options;
+        await using var crmDb = new CrmDbContext(crmOptions);
         var merchant = new Merchant { Id = Guid.NewGuid(), BusinessName = "Optics Co", ContactPersonName = "Owner", BusinessType = "Retail", Status = "Active", PhoneNumbers = [], CreatedAt = DateTime.UtcNow };
         var rep = new Representative { Id = Guid.NewGuid(), Name = "Ali", Type = "Sales", Status = "Active", PhoneNumbers = [] };
         crmDb.Merchants.Add(merchant);
@@ -88,6 +94,16 @@ public sealed class BusinessReferenceResolverTests
 
         Assert.Equal("MER-000000000001", merchant.Reference);
         Assert.Equal("REP-000000000001", rep.Reference);
+
+        await using var secondCrmDb = new CrmDbContext(crmOptions);
+        var secondMerchant = new Merchant { Id = Guid.NewGuid(), BusinessName = "Second Optics", ContactPersonName = "Owner 2", BusinessType = "Retail", Status = "Active", PhoneNumbers = [], CreatedAt = DateTime.UtcNow };
+        var secondRep = new Representative { Id = Guid.NewGuid(), Name = "Sara", Type = "Sales", Status = "Active", PhoneNumbers = [] };
+        secondCrmDb.Merchants.Add(secondMerchant);
+        secondCrmDb.Representatives.Add(secondRep);
+        await secondCrmDb.SaveChangesAsync();
+
+        Assert.Equal("MER-000000000002", secondMerchant.Reference);
+        Assert.Equal("REP-000000000002", secondRep.Reference);
 
         await using var opsDb = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseInMemoryDatabase($"ops2-{dbSuffix}").Options);
         var session = new StocktakeSession { Id = Guid.NewGuid(), LocationId = Guid.NewGuid(), PerformedBy = Guid.NewGuid(), Purpose = "CycleCount", Status = "Draft", CreatedAt = new DateTime(2026, 12, 31, 1, 2, 3, DateTimeKind.Utc) };

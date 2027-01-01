@@ -28,10 +28,15 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
         var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
         var operation = new OperationLog
         {
-            Id = Guid.NewGuid(), OperationNumber = $"TEST-UNLINKED-{Guid.NewGuid():N}",
-            OperationType = "Return", Status = "Confirmed", ClientId = merchant,
-            SourceLocationId = seed.MainLocationId, CreatedBy = Guid.NewGuid(),
-            CreatedAt = DateTime.UtcNow, ConfirmedAt = DateTime.UtcNow,
+            Id = Guid.NewGuid(),
+            OperationNumber = $"TEST-UNLINKED-{Guid.NewGuid():N}",
+            OperationType = "Return",
+            Status = "Confirmed",
+            ClientId = merchant,
+            SourceLocationId = seed.MainLocationId,
+            CreatedBy = Guid.NewGuid(),
+            CreatedAt = DateTime.UtcNow,
+            ConfirmedAt = DateTime.UtcNow,
             OperationLines = [ReturnLine(seed.SkuId, "TEST-SKU", "OTHER-LOT", expiry, 3)]
         };
         db.OperationLogs.Add(operation);
@@ -57,10 +62,16 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
             recallId = await db.MerchantExpiryRecalls.Where(r => r.MerchantId == merchant).Select(r => r.Id).SingleAsync();
             var operation = new OperationLog
             {
-                Id = Guid.NewGuid(), OperationNumber = $"TEST-LOT-{Guid.NewGuid():N}",
-                OperationType = "Return", Status = "Confirmed", ClientId = merchant,
-                MerchantExpiryRecallId = recallId, SourceLocationId = seed.MainLocationId,
-                CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow, ConfirmedAt = DateTime.UtcNow,
+                Id = Guid.NewGuid(),
+                OperationNumber = $"TEST-LOT-{Guid.NewGuid():N}",
+                OperationType = "Return",
+                Status = "Confirmed",
+                ClientId = merchant,
+                MerchantExpiryRecallId = recallId,
+                SourceLocationId = seed.MainLocationId,
+                CreatedBy = Guid.NewGuid(),
+                CreatedAt = DateTime.UtcNow,
+                ConfirmedAt = DateTime.UtcNow,
                 OperationLines = [ReturnLine(seed.SkuId, "TEST-SKU", "PHYSICAL-BATCH", expiry, 3)]
             };
             db.OperationLogs.Add(operation);
@@ -69,9 +80,15 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
                 .Select(line => new { line.Id, line.OperationId }).SingleAsync();
             db.OperationLineSourceAllocations.Add(new OperationLineSourceAllocation
             {
-                Id = Guid.NewGuid(), TargetOperationLineId = operation.OperationLines.Single().Id,
-                SourceOperationLineId = sale.Id, SourceOperationId = sale.OperationId, SkuId = seed.SkuId,
-                EntryMode = "Pieces", Quantity = 3, LotNumber = "PHYSICAL-BATCH", ExpiryDate = expiry,
+                Id = Guid.NewGuid(),
+                TargetOperationLineId = operation.OperationLines.Single().Id,
+                SourceOperationLineId = sale.Id,
+                SourceOperationId = sale.OperationId,
+                SkuId = seed.SkuId,
+                EntryMode = "Pieces",
+                Quantity = 3,
+                LotNumber = "PHYSICAL-BATCH",
+                ExpiryDate = expiry,
                 CreatedAt = DateTime.UtcNow
             });
             await db.SaveChangesAsync();
@@ -190,9 +207,15 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
             var returnId = Guid.NewGuid();
             var returnOperation = new OperationLog
             {
-                Id = returnId, OperationNumber = $"TEST-LATE-RETURN-{returnId:N}", OperationType = "Return", Status = "Confirmed",
-                ClientId = merchantId, SourceLocationId = seed.MainLocationId, CreatedBy = Guid.NewGuid(),
-                CreatedAt = DateTime.UtcNow, ConfirmedAt = DateTime.UtcNow,
+                Id = returnId,
+                OperationNumber = $"TEST-LATE-RETURN-{returnId:N}",
+                OperationType = "Return",
+                Status = "Confirmed",
+                ClientId = merchantId,
+                SourceLocationId = seed.MainLocationId,
+                CreatedBy = Guid.NewGuid(),
+                CreatedAt = DateTime.UtcNow,
+                ConfirmedAt = DateTime.UtcNow,
                 OperationLines = [ReturnLine(seed.SkuId, "TEST-SKU", "NO-STOCK-RESOLUTION", expiry, 3)]
             };
             operations.OperationLogs.Add(returnOperation);
@@ -251,9 +274,17 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
 
         var returnedOperation = new OperationLog
         {
-            Id = Guid.NewGuid(), OperationNumber = $"TEST-REOPEN-COMPLETE-{Guid.NewGuid():N}", OperationType = "Return",
-            Status = "Confirmed", ClientId = merchantId, MerchantExpiryRecallId = recallId, ConfirmedBy = Guid.NewGuid(),
-            SourceLocationId = seed.MainLocationId, CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow, ConfirmedAt = DateTime.UtcNow,
+            Id = Guid.NewGuid(),
+            OperationNumber = $"TEST-REOPEN-COMPLETE-{Guid.NewGuid():N}",
+            OperationType = "Return",
+            Status = "Confirmed",
+            ClientId = merchantId,
+            MerchantExpiryRecallId = recallId,
+            ConfirmedBy = Guid.NewGuid(),
+            SourceLocationId = seed.MainLocationId,
+            CreatedBy = Guid.NewGuid(),
+            CreatedAt = DateTime.UtcNow,
+            ConfirmedAt = DateTime.UtcNow,
             OperationLines = [new OperationLine
             {
                 Id = Guid.NewGuid(), SkuId = seed.SkuId, SkuCodeSnapshot = "TEST-REOPEN-SKU", ProductNameSnapshot = "Test product",
@@ -288,10 +319,16 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
             replacementSkuId = Guid.NewGuid();
             catalog.Products.Add(new Product
             {
-                Id = replacementProductId, CategoryId = recalledProduct.CategoryId, BrandId = recalledProduct.BrandId,
-                Name = $"Replacement {replacementProductId:N}", ProductType = recalledProduct.ProductType,
-                ExpiryType = recalledProduct.ExpiryType, PiecesPerPack = recalledProduct.PiecesPerPack,
-                SellMode = recalledProduct.SellMode, IsActive = true, CreatedAt = DateTime.UtcNow
+                Id = replacementProductId,
+                CategoryId = recalledProduct.CategoryId,
+                BrandId = recalledProduct.BrandId,
+                Name = $"Replacement {replacementProductId:N}",
+                ProductType = recalledProduct.ProductType,
+                ExpiryType = recalledProduct.ExpiryType,
+                PiecesPerPack = recalledProduct.PiecesPerPack,
+                SellMode = recalledProduct.SellMode,
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow
             });
             catalog.Skus.Add(new Sku { Id = replacementSkuId, ProductId = replacementProductId, SkuCode = $"REPL-{replacementSkuId:N}", ColorName = "Blue", IsActive = true });
             await catalog.SaveChangesAsync();
@@ -344,14 +381,21 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
             otherBatchId = Guid.NewGuid();
             inventory.InventoryBatches.Add(new InventoryBatch
             {
-                Id = otherBatchId, LocationId = sale.SourceLocationId!.Value, SkuId = seed.SkuId,
-                LotNumber = "NO-EXPIRY-OTHER", ExpiryDate = otherExpiry, Quantity = 0, CreatedAt = DateTime.UtcNow
+                Id = otherBatchId,
+                LocationId = sale.SourceLocationId!.Value,
+                SkuId = seed.SkuId,
+                LotNumber = "NO-EXPIRY-OTHER",
+                ExpiryDate = otherExpiry,
+                Quantity = 0,
+                CreatedAt = DateTime.UtcNow
             });
             await inventory.SaveChangesAsync();
             await operations.SaveChangesAsync();
             operations.OperationVersions.Add(new OperationVersion
             {
-                Id = Guid.NewGuid(), OperationId = sale.Id, VersionNumber = 1,
+                Id = Guid.NewGuid(),
+                OperationId = sale.Id,
+                VersionNumber = 1,
                 SnapshotData = JsonSerializer.Serialize(new
                 {
                     transferAllocations = new[]
@@ -363,7 +407,9 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
                         } }
                     }
                 }),
-                Reason = "Seed no-expiry sale allocation", EditedBy = Guid.NewGuid(), EditedAt = DateTime.UtcNow
+                Reason = "Seed no-expiry sale allocation",
+                EditedBy = Guid.NewGuid(),
+                EditedAt = DateTime.UtcNow
             });
             await operations.SaveChangesAsync();
         }
@@ -439,9 +485,16 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
                 new InventoryBatch { Id = batchBId, LocationId = seed.MainLocationId, SkuId = seed.SkuId, LotNumber = "BATCH-B", ExpiryDate = expiryB, Quantity = 0, CreatedAt = DateTime.UtcNow });
             operations.OperationLogs.Add(new OperationLog
             {
-                Id = saleId, OperationNumber = $"TEST-WILDCARD-SALE-{saleId:N}", OperationType = "WholesaleSale", Status = "Completed",
-                SourceLocationId = seed.MainLocationId, ClientId = merchantId, CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow,
-                ConfirmedAt = DateTime.UtcNow, OperationLines =
+                Id = saleId,
+                OperationNumber = $"TEST-WILDCARD-SALE-{saleId:N}",
+                OperationType = "WholesaleSale",
+                Status = "Completed",
+                SourceLocationId = seed.MainLocationId,
+                ClientId = merchantId,
+                CreatedBy = Guid.NewGuid(),
+                CreatedAt = DateTime.UtcNow,
+                ConfirmedAt = DateTime.UtcNow,
+                OperationLines =
                 [
                     WildcardPackSaleLine(sourceLineAId, sku, merchantId, 1),
                     WildcardPackSaleLine(sourceLineBId, sku, merchantId, 1)
@@ -451,7 +504,9 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
             await operations.SaveChangesAsync();
             operations.OperationVersions.Add(new OperationVersion
             {
-                Id = Guid.NewGuid(), OperationId = saleId, VersionNumber = 1,
+                Id = Guid.NewGuid(),
+                OperationId = saleId,
+                VersionNumber = 1,
                 SnapshotData = JsonSerializer.Serialize(new
                 {
                     transferAllocations = new[]
@@ -463,7 +518,9 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
                         } }
                     }
                 }),
-                Reason = "Seed wildcard multi-expiry source", EditedBy = Guid.NewGuid(), EditedAt = DateTime.UtcNow
+                Reason = "Seed wildcard multi-expiry source",
+                EditedBy = Guid.NewGuid(),
+                EditedAt = DateTime.UtcNow
             });
             await operations.SaveChangesAsync();
         }
@@ -531,8 +588,14 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
                 new InventoryBatch { Id = batchBId, LocationId = seed.MainLocationId, SkuId = seed.SkuId, LotNumber = "AMBIGUOUS-B", ExpiryDate = expiry, Quantity = 0, CreatedAt = DateTime.UtcNow });
             operations.OperationLogs.Add(new OperationLog
             {
-                Id = saleId, OperationNumber = $"TEST-LEGACY-WILDCARD-{saleId:N}", OperationType = "WholesaleSale", Status = "Completed",
-                SourceLocationId = seed.MainLocationId, ClientId = merchantId, CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow,
+                Id = saleId,
+                OperationNumber = $"TEST-LEGACY-WILDCARD-{saleId:N}",
+                OperationType = "WholesaleSale",
+                Status = "Completed",
+                SourceLocationId = seed.MainLocationId,
+                ClientId = merchantId,
+                CreatedBy = Guid.NewGuid(),
+                CreatedAt = DateTime.UtcNow,
                 ConfirmedAt = DateTime.UtcNow,
                 OperationLines =
                 [
@@ -544,18 +607,32 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
             postedLine.Id = postedReturnLineId;
             operations.OperationLogs.Add(new OperationLog
             {
-                Id = postedReturnId, OperationNumber = $"TEST-LEGACY-PRIOR-RETURN-{postedReturnId:N}",
-                OperationType = "Return", Status = "Confirmed", ClientId = merchantId, SourceLocationId = seed.MainLocationId,
-                CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow, ConfirmedAt = DateTime.UtcNow,
+                Id = postedReturnId,
+                OperationNumber = $"TEST-LEGACY-PRIOR-RETURN-{postedReturnId:N}",
+                OperationType = "Return",
+                Status = "Confirmed",
+                ClientId = merchantId,
+                SourceLocationId = seed.MainLocationId,
+                CreatedBy = Guid.NewGuid(),
+                CreatedAt = DateTime.UtcNow,
+                ConfirmedAt = DateTime.UtcNow,
                 OperationLines = [postedLine]
             });
             await inventory.SaveChangesAsync();
             await operations.SaveChangesAsync();
             operations.OperationLineSourceAllocations.Add(new OperationLineSourceAllocation
             {
-                Id = Guid.NewGuid(), TargetOperationLineId = postedReturnLineId, SourceOperationId = saleId,
-                SourceOperationLineId = sourceLineBId, SkuId = seed.SkuId, SourceBatchId = batchBId,
-                EntryMode = "Pieces", LotNumber = "AMBIGUOUS-B", ExpiryDate = expiry, Quantity = 1, CreatedAt = DateTime.UtcNow
+                Id = Guid.NewGuid(),
+                TargetOperationLineId = postedReturnLineId,
+                SourceOperationId = saleId,
+                SourceOperationLineId = sourceLineBId,
+                SkuId = seed.SkuId,
+                SourceBatchId = batchBId,
+                EntryMode = "Pieces",
+                LotNumber = "AMBIGUOUS-B",
+                ExpiryDate = expiry,
+                Quantity = 1,
+                CreatedAt = DateTime.UtcNow
             });
             await operations.SaveChangesAsync();
         }
@@ -614,7 +691,9 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
             sale.OperationLines.Single().PiecesPerPackSnapshot = 2;
             operations.OperationVersions.Add(new OperationVersion
             {
-                Id = Guid.NewGuid(), OperationId = sale.Id, VersionNumber = 1,
+                Id = Guid.NewGuid(),
+                OperationId = sale.Id,
+                VersionNumber = 1,
                 SnapshotData = JsonSerializer.Serialize(new
                 {
                     transferAllocations = new[]
@@ -625,7 +704,9 @@ public sealed class MerchantExpiryRecallLifecycleRegressionTests : IClassFixture
                         } }
                     }
                 }),
-                Reason = "Seed unresolved transfer snapshot", EditedBy = Guid.NewGuid(), EditedAt = DateTime.UtcNow
+                Reason = "Seed unresolved transfer snapshot",
+                EditedBy = Guid.NewGuid(),
+                EditedAt = DateTime.UtcNow
             });
             await operations.SaveChangesAsync();
         }

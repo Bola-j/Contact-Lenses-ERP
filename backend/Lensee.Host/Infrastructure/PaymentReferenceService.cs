@@ -187,89 +187,89 @@ public static partial class PaymentReferenceService
         switch (resolved.Kind)
         {
             case "PAY":
-            {
-                var opId = await db.MainPaymentLogs.AsNoTracking()
-                    .Where(value => value.Id == resolved.Id && !value.IsDeleted)
-                    .Select(value => (Guid?)value.OperationId)
-                    .FirstOrDefaultAsync(cancellationToken);
-                return opId.HasValue ? [opId.Value] : [];
-            }
+                {
+                    var opId = await db.MainPaymentLogs.AsNoTracking()
+                        .Where(value => value.Id == resolved.Id && !value.IsDeleted)
+                        .Select(value => (Guid?)value.OperationId)
+                        .FirstOrDefaultAsync(cancellationToken);
+                    return opId.HasValue ? [opId.Value] : [];
+                }
             case "SUB":
-            {
-                var opId = await db.InstallmentSubLogs.AsNoTracking()
-                    .Where(value => value.Id == resolved.Id && !value.MainLog.IsDeleted)
-                    .Select(value => (Guid?)value.MainLog.OperationId)
-                    .FirstOrDefaultAsync(cancellationToken);
-                return opId.HasValue ? [opId.Value] : [];
-            }
+                {
+                    var opId = await db.InstallmentSubLogs.AsNoTracking()
+                        .Where(value => value.Id == resolved.Id && !value.MainLog.IsDeleted)
+                        .Select(value => (Guid?)value.MainLog.OperationId)
+                        .FirstOrDefaultAsync(cancellationToken);
+                    return opId.HasValue ? [opId.Value] : [];
+                }
             case "CASH":
             case "REF":
-            {
-                var opId = await db.CashRecords.AsNoTracking()
-                    .Where(value => value.Id == resolved.Id)
-                    .Select(value => value.OperationId)
-                    .FirstOrDefaultAsync(cancellationToken);
-                return opId.HasValue ? [opId.Value] : [];
-            }
-            case "ADJ":
-            {
-                var opId = await db.FinancialAdjustments.AsNoTracking()
-                    .Where(value => value.Id == resolved.Id)
-                    .Select(value => value.OperationId)
-                    .FirstOrDefaultAsync(cancellationToken);
-                return opId.HasValue ? [opId.Value] : [];
-            }
-            case "COL":
-            {
-                var draft = await db.MerchantAccountCollectionDrafts.AsNoTracking()
-                    .Where(value => value.Id == resolved.Id)
-                    .Select(value => new { value.SourceOperationId, value.AllocationsJson })
-                    .FirstOrDefaultAsync(cancellationToken);
-                if (draft is null) return [];
-
-                var opIds = new HashSet<Guid>();
-                if (draft.SourceOperationId.HasValue) opIds.Add(draft.SourceOperationId.Value);
-
-                var entryIds = await db.MerchantAccountEntries.AsNoTracking()
-                    .Where(value => value.SourceType == "PaymentCollection" && value.EntryType == "Collection" && value.SourceId == resolved.Id)
-                    .Select(value => value.Id)
-                    .ToArrayAsync(cancellationToken);
-                if (entryIds.Length > 0)
                 {
-                    var postedOpIds = await db.EffectiveCreditAllocations().AsNoTracking()
-                        .Where(value => entryIds.Contains(value.EntryId) && value.Obligation.OperationId.HasValue)
-                        .Select(value => value.Obligation.OperationId!.Value)
-                        .ToListAsync(cancellationToken);
-                    foreach (var id in postedOpIds) opIds.Add(id);
+                    var opId = await db.CashRecords.AsNoTracking()
+                        .Where(value => value.Id == resolved.Id)
+                        .Select(value => value.OperationId)
+                        .FirstOrDefaultAsync(cancellationToken);
+                    return opId.HasValue ? [opId.Value] : [];
                 }
-
-                if (!string.IsNullOrWhiteSpace(draft.AllocationsJson))
+            case "ADJ":
                 {
-                    try
+                    var opId = await db.FinancialAdjustments.AsNoTracking()
+                        .Where(value => value.Id == resolved.Id)
+                        .Select(value => value.OperationId)
+                        .FirstOrDefaultAsync(cancellationToken);
+                    return opId.HasValue ? [opId.Value] : [];
+                }
+            case "COL":
+                {
+                    var draft = await db.MerchantAccountCollectionDrafts.AsNoTracking()
+                        .Where(value => value.Id == resolved.Id)
+                        .Select(value => new { value.SourceOperationId, value.AllocationsJson })
+                        .FirstOrDefaultAsync(cancellationToken);
+                    if (draft is null) return [];
+
+                    var opIds = new HashSet<Guid>();
+                    if (draft.SourceOperationId.HasValue) opIds.Add(draft.SourceOperationId.Value);
+
+                    var entryIds = await db.MerchantAccountEntries.AsNoTracking()
+                        .Where(value => value.SourceType == "PaymentCollection" && value.EntryType == "Collection" && value.SourceId == resolved.Id)
+                        .Select(value => value.Id)
+                        .ToArrayAsync(cancellationToken);
+                    if (entryIds.Length > 0)
                     {
-                        var pendingAllocations = JsonSerializer.Deserialize<List<MerchantAllocationInput>>(draft.AllocationsJson, AllocationJsonOptions);
-                        var obligationIds = pendingAllocations?
-                            .Where(item => item.Amount > 0 && item.ObligationId != Guid.Empty)
-                            .Select(item => item.ObligationId)
-                            .Distinct()
-                            .ToArray() ?? [];
-                        if (obligationIds.Length > 0)
+                        var postedOpIds = await db.EffectiveCreditAllocations().AsNoTracking()
+                            .Where(value => entryIds.Contains(value.EntryId) && value.Obligation.OperationId.HasValue)
+                            .Select(value => value.Obligation.OperationId!.Value)
+                            .ToListAsync(cancellationToken);
+                        foreach (var id in postedOpIds) opIds.Add(id);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(draft.AllocationsJson))
+                    {
+                        try
                         {
-                            var draftOpIds = await db.MerchantOperationObligations.AsNoTracking()
-                                .Where(value => obligationIds.Contains(value.Id) && value.OperationId.HasValue)
-                                .Select(value => value.OperationId!.Value)
-                                .ToListAsync(cancellationToken);
-                            foreach (var id in draftOpIds) opIds.Add(id);
+                            var pendingAllocations = JsonSerializer.Deserialize<List<MerchantAllocationInput>>(draft.AllocationsJson, AllocationJsonOptions);
+                            var obligationIds = pendingAllocations?
+                                .Where(item => item.Amount > 0 && item.ObligationId != Guid.Empty)
+                                .Select(item => item.ObligationId)
+                                .Distinct()
+                                .ToArray() ?? [];
+                            if (obligationIds.Length > 0)
+                            {
+                                var draftOpIds = await db.MerchantOperationObligations.AsNoTracking()
+                                    .Where(value => obligationIds.Contains(value.Id) && value.OperationId.HasValue)
+                                    .Select(value => value.OperationId!.Value)
+                                    .ToListAsync(cancellationToken);
+                                foreach (var id in draftOpIds) opIds.Add(id);
+                            }
+                        }
+                        catch (JsonException)
+                        {
+                            // Ignore malformed historical allocation JSON during search lookup.
                         }
                     }
-                    catch (JsonException)
-                    {
-                        // Ignore malformed historical allocation JSON during search lookup.
-                    }
-                }
 
-                return [.. opIds];
-            }
+                    return [.. opIds];
+                }
             default:
                 return [];
         }

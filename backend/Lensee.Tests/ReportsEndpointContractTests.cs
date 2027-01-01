@@ -146,39 +146,86 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
             var saleId = Guid.NewGuid();
             operations.OperationLogs.Add(new OperationLog
             {
-                Id = saleId, OperationNumber = "OP-RECALLED-SKU-SALE", OperationType = "WholesaleSale", Status = "Completed",
-                ClientId = seed.MerchantId, ClientName = "Prototype Optical Center", CreatedBy = Guid.NewGuid(),
-                CreatedAt = new DateTime(2026, 8, 5), ConfirmedAt = new DateTime(2026, 8, 5)
+                Id = saleId,
+                OperationNumber = "OP-RECALLED-SKU-SALE",
+                OperationType = "WholesaleSale",
+                Status = "Completed",
+                ClientId = seed.MerchantId,
+                ClientName = "Prototype Optical Center",
+                CreatedBy = Guid.NewGuid(),
+                CreatedAt = new DateTime(2026, 8, 5),
+                ConfirmedAt = new DateTime(2026, 8, 5)
             });
             operations.OperationLines.Add(new OperationLine
             {
-                Id = Guid.NewGuid(), OperationId = saleId, SkuId = existingSkuId, ProductNameSnapshot = "Horizon Clear -0.75",
-                SkuCodeSnapshot = "CLR-HZ-075", Section = "Main", Quantity = 1, EntryMode = "Packs", PiecesPerPackSnapshot = 10,
-                LotNumber = "RECALLED-LOT", ExpiryDate = expiry
+                Id = Guid.NewGuid(),
+                OperationId = saleId,
+                SkuId = existingSkuId,
+                ProductNameSnapshot = "Horizon Clear -0.75",
+                SkuCodeSnapshot = "CLR-HZ-075",
+                Section = "Main",
+                Quantity = 1,
+                EntryMode = "Packs",
+                PiecesPerPackSnapshot = 10,
+                LotNumber = "RECALLED-LOT",
+                ExpiryDate = expiry
             });
             var returnId = Guid.NewGuid();
             operations.OperationLogs.Add(new OperationLog
             {
-                Id = returnId, OperationNumber = "OP-SIBLING-SALE-RETURN", OperationType = "Return", Status = "Confirmed",
-                ClientId = seed.MerchantId, ClientName = "Prototype Optical Center", CreatedBy = Guid.NewGuid(),
-                CreatedAt = new DateTime(2026, 8, 6), ConfirmedAt = new DateTime(2026, 8, 6)
+                Id = returnId,
+                OperationNumber = "OP-SIBLING-SALE-RETURN",
+                OperationType = "Return",
+                Status = "Confirmed",
+                ClientId = seed.MerchantId,
+                ClientName = "Prototype Optical Center",
+                CreatedBy = Guid.NewGuid(),
+                CreatedAt = new DateTime(2026, 8, 6),
+                ConfirmedAt = new DateTime(2026, 8, 6)
             });
             operations.OperationLines.Add(new OperationLine
             {
-                Id = Guid.NewGuid(), OperationId = returnId, SkuId = siblingSkuId, ProductNameSnapshot = "Horizon Clear -0.75",
-                SkuCodeSnapshot = "SIBLING-SKU", Section = "Main", Quantity = 8, EntryMode = "Pieces",
-                LotNumber = "SIBLING-LOT", ExpiryDate = expiry
+                Id = Guid.NewGuid(),
+                OperationId = returnId,
+                SkuId = siblingSkuId,
+                ProductNameSnapshot = "Horizon Clear -0.75",
+                SkuCodeSnapshot = "SIBLING-SKU",
+                Section = "Main",
+                Quantity = 8,
+                EntryMode = "Pieces",
+                LotNumber = "SIBLING-LOT",
+                ExpiryDate = expiry
             });
             operations.MerchantExpiryRecalls.AddRange(
                 new MerchantExpiryRecall
                 {
-                    Id = Guid.NewGuid(), MerchantId = seed.MerchantId, SkuId = existingSkuId, LotNumber = "LEGACY-A", ExpiryDate = expiry,
-                    Status = "Completed", SoldQuantity = 1, ReturnedQuantity = 1, ResolutionNote = "Legacy resolution A", NoStockApprovalNote = "Legacy approval A", CreatedAt = new DateTime(2026, 8, 1), UpdatedAt = new DateTime(2026, 8, 2)
+                    Id = Guid.NewGuid(),
+                    MerchantId = seed.MerchantId,
+                    SkuId = existingSkuId,
+                    LotNumber = "LEGACY-A",
+                    ExpiryDate = expiry,
+                    Status = "Completed",
+                    SoldQuantity = 1,
+                    ReturnedQuantity = 1,
+                    ResolutionNote = "Legacy resolution A",
+                    NoStockApprovalNote = "Legacy approval A",
+                    CreatedAt = new DateTime(2026, 8, 1),
+                    UpdatedAt = new DateTime(2026, 8, 2)
                 },
                 new MerchantExpiryRecall
                 {
-                    Id = Guid.NewGuid(), MerchantId = seed.MerchantId, SkuId = noHistorySkuId, LotNumber = "NO-HISTORY-LOT", ExpiryDate = expiry,
-                    Status = "NoStock", SoldQuantity = 0, ReturnedQuantity = 0, ResolutionNote = "Legacy resolution B", NoStockApprovalNote = "Legacy approval B", CreatedAt = new DateTime(2026, 8, 1), UpdatedAt = new DateTime(2026, 8, 3)
+                    Id = Guid.NewGuid(),
+                    MerchantId = seed.MerchantId,
+                    SkuId = noHistorySkuId,
+                    LotNumber = "NO-HISTORY-LOT",
+                    ExpiryDate = expiry,
+                    Status = "NoStock",
+                    SoldQuantity = 0,
+                    ReturnedQuantity = 0,
+                    ResolutionNote = "Legacy resolution B",
+                    NoStockApprovalNote = "Legacy approval B",
+                    CreatedAt = new DateTime(2026, 8, 1),
+                    UpdatedAt = new DateTime(2026, 8, 3)
                 });
             await catalog.SaveChangesAsync();
             await operations.SaveChangesAsync();
@@ -363,8 +410,12 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
             inventory.Locations.Add(new Location { Id = secondLocationId, Name = "Secondary QA Location", LocationType = "Warehouse", IsActive = true });
             inventory.StockBalances.Add(new StockBalance
             {
-                Id = Guid.NewGuid(), LocationId = secondLocationId, SkuId = repeatedSkuId,
-                AvailableQty = 7, TargetQty = 7, LastUpdated = DateTime.UtcNow
+                Id = Guid.NewGuid(),
+                LocationId = secondLocationId,
+                SkuId = repeatedSkuId,
+                AvailableQty = 7,
+                TargetQty = 7,
+                LastUpdated = DateTime.UtcNow
             });
             await inventory.SaveChangesAsync();
         }
@@ -590,16 +641,24 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
         var payments = scope.ServiceProvider.GetRequiredService<PaymentsDbContext>();
         operations.OperationLogs.Add(new OperationLog
         {
-            Id = operationId, OperationNumber = operationNumber, OperationType = operationType,
-            Status = operationStatus, CreatedAt = DateTime.UtcNow,
+            Id = operationId,
+            OperationNumber = operationNumber,
+            OperationType = operationType,
+            Status = operationStatus,
+            CreatedAt = DateTime.UtcNow,
             DeliveryFee = operationStatus == "FailedDelivery" ? 80m : 0m,
             CodCharge = operationStatus == "FailedDelivery" ? 20m : 0m
         });
         payments.MainPaymentLogs.Add(new MainPaymentLog
         {
-            Id = Guid.NewGuid(), OperationId = operationId, Reference = reference,
-            Status = logStatus, PaymentMethod = "BankTransfer", TotalAmount = 900m,
-            InitializedAt = DateTime.UtcNow, LastModifiedAt = DateTime.UtcNow
+            Id = Guid.NewGuid(),
+            OperationId = operationId,
+            Reference = reference,
+            Status = logStatus,
+            PaymentMethod = "BankTransfer",
+            TotalAmount = 900m,
+            InitializedAt = DateTime.UtcNow,
+            LastModifiedAt = DateTime.UtcNow
         });
         if (entitlementStatus is not null)
         {
@@ -607,8 +666,12 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
             var openClaim = entitlementStatus == "Held";
             payments.ReturnEntitlements.Add(new ReturnEntitlement
             {
-                Id = entitlementId, ReturnOperationId = operationId, BeneficiaryKind = "Anonymous",
-                Status = entitlementStatus, NormalAmount = 900m, CreatedAt = DateTime.UtcNow,
+                Id = entitlementId,
+                ReturnOperationId = operationId,
+                BeneficiaryKind = "Anonymous",
+                Status = entitlementStatus,
+                NormalAmount = 900m,
+                CreatedAt = DateTime.UtcNow,
                 SettledAmount = entitlementStatus == "Settled" ? 900m : openClaim ? 200m : 0m,
                 SourceSettledAmount = entitlementStatus == "Settled" ? 900m : openClaim ? 200m : 0m,
                 ReservedAmount = openClaim ? 300m : 0m,
@@ -625,8 +688,13 @@ public sealed class ReportsEndpointContractTests : IClassFixture<ReportsEndpoint
         {
             payments.CashRecords.Add(new CashRecord
             {
-                Id = Guid.NewGuid(), OperationId = operationId, Reference = $"REF-{operationId:N}",
-                PaymentType = "CashRefund", Status = "Completed", Amount = 900m, PaymentDate = DateTime.UtcNow
+                Id = Guid.NewGuid(),
+                OperationId = operationId,
+                Reference = $"REF-{operationId:N}",
+                PaymentType = "CashRefund",
+                Status = "Completed",
+                Amount = 900m,
+                PaymentDate = DateTime.UtcNow
             });
         }
         await operations.SaveChangesAsync();

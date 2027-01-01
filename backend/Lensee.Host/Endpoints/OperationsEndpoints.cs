@@ -4208,8 +4208,14 @@ public static class OperationsEndpoints
             .Where(allocation => targetLineIds.Contains(allocation.TargetOperationLineId))
             .Select(allocation => new
             {
-                allocation.TargetOperationLineId, allocation.SourceOperationId, allocation.SourceOperationLineId,
-                allocation.SourceBatchId, allocation.SourceOpenedPieceLotId, allocation.SkuId, allocation.Quantity, allocation.EntryMode
+                allocation.TargetOperationLineId,
+                allocation.SourceOperationId,
+                allocation.SourceOperationLineId,
+                allocation.SourceBatchId,
+                allocation.SourceOpenedPieceLotId,
+                allocation.SkuId,
+                allocation.Quantity,
+                allocation.EntryMode
             })
             .OrderBy(value => value.TargetOperationLineId).ThenBy(value => value.SourceOperationLineId).ThenBy(value => value.SourceBatchId)
             .ThenBy(value => value.SourceOpenedPieceLotId).ToListAsync(cancellationToken);
@@ -4220,8 +4226,19 @@ public static class OperationsEndpoints
             operation.ConcurrencyVersion,
             Lines = affectedLines.OrderBy(line => line.Id).Select(line => new
             {
-                line.Id, line.SkuId, line.Section, line.EntryMode, line.Quantity, line.LotNumber, line.ExpiryDate,
-                line.UnitPrice, line.LineTotal, line.NormalQuantity, line.ExceptionQuantity, line.ReturnDisposition, line.LineNotes
+                line.Id,
+                line.SkuId,
+                line.Section,
+                line.EntryMode,
+                line.Quantity,
+                line.LotNumber,
+                line.ExpiryDate,
+                line.UnitPrice,
+                line.LineTotal,
+                line.NormalQuantity,
+                line.ExceptionQuantity,
+                line.ReturnDisposition,
+                line.LineNotes
             }).ToArray()
         }, JsonOptions);
         var allocationKey = JsonSerializer.Serialize(allocations, JsonOptions);

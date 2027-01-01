@@ -880,8 +880,12 @@ public sealed class MerchantAccountService
         foreach (var allocation in preview.Where(value => value.ObligationId != Guid.Empty))
             _payments.MerchantEntryAllocations.Add(new MerchantEntryAllocation
             {
-                Id = Guid.NewGuid(), EntryId = entry.Id, ObligationId = allocation.ObligationId,
-                Amount = allocation.Amount, AllocatedAt = now, AllocatedBy = actorId
+                Id = Guid.NewGuid(),
+                EntryId = entry.Id,
+                ObligationId = allocation.ObligationId,
+                Amount = allocation.Amount,
+                AllocatedAt = now,
+                AllocatedBy = actorId
             });
     }
 

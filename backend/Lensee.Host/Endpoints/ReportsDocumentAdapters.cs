@@ -196,7 +196,8 @@ public static partial class ReportsEndpoints
         return BuildTableDocument("merchant-expiry-recalls", "Merchant expiry recalls report", language, generatedBy, generatedAtUtc,
             [Column("Merchant"), Column("Product"), Column("SKU / transaction", ColumnDataType.Code), Column("Expiry"), Column("Recall status"),
                 Column("Sold pieces", ColumnDataType.Integer), Column("Returned pieces", ColumnDataType.Integer),
-                Column("Remaining pieces", ColumnDataType.Integer), Column("Unit history"), Column("Resolution note"), Column("No-stock note")], rows) with { Totals = null };
+                Column("Remaining pieces", ColumnDataType.Integer), Column("Unit history"), Column("Resolution note"), Column("No-stock note")], rows) with
+        { Totals = null };
     }
 
     private static DocumentModel BuildGroupedMerchantExpiryRecallDocument(

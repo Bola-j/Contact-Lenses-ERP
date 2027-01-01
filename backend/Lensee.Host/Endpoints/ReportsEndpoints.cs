@@ -1005,8 +1005,12 @@ public static partial class ReportsEndpoints
                 projection.SettlementLiabilityByOperation.TryGetValue(log.OperationId, out var liability) &&
                 projection.RemainingByOperation.TryGetValue(log.OperationId, out var remaining))
             {
-                balance = balance with { AdjustedAmount = liability, ConfirmedCollections = Math.Max(liability - remaining, 0m),
-                    RemainingAmount = remaining };
+                balance = balance with
+                {
+                    AdjustedAmount = liability,
+                    ConfirmedCollections = Math.Max(liability - remaining, 0m),
+                    RemainingAmount = remaining
+                };
             }
             if ((hasOperation && operation.OperationType == "Return") ||
                 (hasOperation && operation.Status == "FailedDelivery" && entitlement is { Status: not "Cancelled" }))
@@ -1809,40 +1813,40 @@ public static partial class ReportsEndpoints
                 : new[] { matching };
             foreach (var matchingSet in matchingSets)
             {
-            var prices = matchingSet.Select(pair => pair.line.UnitPrice).Distinct().ToArray();
-            var pricingModes = matchingSet.Select(pair => pair.line.PricingMode ?? pair.line.LineType ?? "Full price").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            var quantity = matchingSet.Sum(pair => pair.line.Quantity);
-            var bonus = matchingSet.Sum(pair => pair.line.BonusQuantity);
-            var amount = matchingSet.Sum(pair => pair.line.LineTotal);
-            var cells = new List<DocumentCell>
+                var prices = matchingSet.Select(pair => pair.line.UnitPrice).Distinct().ToArray();
+                var pricingModes = matchingSet.Select(pair => pair.line.PricingMode ?? pair.line.LineType ?? "Full price").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var quantity = matchingSet.Sum(pair => pair.line.Quantity);
+                var bonus = matchingSet.Sum(pair => pair.line.BonusQuantity);
+                var amount = matchingSet.Sum(pair => pair.line.LineTotal);
+                var cells = new List<DocumentCell>
             {
                 Text(group.ProductName), group.SkuCode is null ? Text(string.Empty) : new DocumentCell.Code(group.SkuCode), Text(group.Variant),
                 Text(group.ExpiryDate?.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture) ?? string.Empty),
                 new DocumentCell.Integer(quantity), new DocumentCell.Integer(bonus)
             };
-            if (isReturn)
-            {
-                var sources = matchingSet.Select(pair => returnSourceTrace.GetValueOrDefault(pair.line.Id, "Unmatched / exception")).Distinct(StringComparer.Ordinal).ToArray();
-                var dispositions = matchingSet.Select(pair => pair.line.ReturnDisposition ?? "Sellable").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                cells.Add(Text(string.Join("; ", sources)));
-                cells.Add(Text(dispositions.Length == 1 ? Localized(dispositions[0], language) : Localized("Varies", language)));
-                cells.Add(Text($"{matchingSet.Sum(pair => pair.line.NormalQuantity)} / {FormatMoney(matchingSet.Sum(pair => pair.line.NormalValue))}"));
-                cells.Add(Text($"{matchingSet.Sum(pair => pair.line.ExceptionQuantity)} / {FormatMoney(matchingSet.Sum(pair => pair.line.ExceptionValue))}"));
-            }
-            else if (isChange)
-            {
-                var sides = matchingSet.Select(pair => FormatOperationLineSection(pair.line.Section)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                cells.Add(Text(sides.Length == 1 ? Localized(sides[0], language) : Localized("Varies", language)));
-                cells.Add(prices.Length == 1 ? new DocumentCell.Money(prices[0]) : Text(Localized("Varies", language)));
-                cells.Add(new DocumentCell.Money(amount));
-            }
-            else
-            {
-                cells.Add(Text(pricingModes.Length == 1 ? Localized(pricingModes[0], language) : Localized("Varies", language)));
-                cells.Add(prices.Length == 1 ? new DocumentCell.Money(prices[0]) : Text(Localized("Varies", language)));
-                cells.Add(new DocumentCell.Money(amount));
-            }
-            rows.Add(new TableRow(cells));
+                if (isReturn)
+                {
+                    var sources = matchingSet.Select(pair => returnSourceTrace.GetValueOrDefault(pair.line.Id, "Unmatched / exception")).Distinct(StringComparer.Ordinal).ToArray();
+                    var dispositions = matchingSet.Select(pair => pair.line.ReturnDisposition ?? "Sellable").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    cells.Add(Text(string.Join("; ", sources)));
+                    cells.Add(Text(dispositions.Length == 1 ? Localized(dispositions[0], language) : Localized("Varies", language)));
+                    cells.Add(Text($"{matchingSet.Sum(pair => pair.line.NormalQuantity)} / {FormatMoney(matchingSet.Sum(pair => pair.line.NormalValue))}"));
+                    cells.Add(Text($"{matchingSet.Sum(pair => pair.line.ExceptionQuantity)} / {FormatMoney(matchingSet.Sum(pair => pair.line.ExceptionValue))}"));
+                }
+                else if (isChange)
+                {
+                    var sides = matchingSet.Select(pair => FormatOperationLineSection(pair.line.Section)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    cells.Add(Text(sides.Length == 1 ? Localized(sides[0], language) : Localized("Varies", language)));
+                    cells.Add(prices.Length == 1 ? new DocumentCell.Money(prices[0]) : Text(Localized("Varies", language)));
+                    cells.Add(new DocumentCell.Money(amount));
+                }
+                else
+                {
+                    cells.Add(Text(pricingModes.Length == 1 ? Localized(pricingModes[0], language) : Localized("Varies", language)));
+                    cells.Add(prices.Length == 1 ? new DocumentCell.Money(prices[0]) : Text(Localized("Varies", language)));
+                    cells.Add(new DocumentCell.Money(amount));
+                }
+                rows.Add(new TableRow(cells));
             }
         }
         return new TableSection(Localized("Operation lines", language), columns.Select(column => column with { Header = Localized(column.Header, language) }).ToArray(), rows, Localized("No operation lines were recorded.", language));

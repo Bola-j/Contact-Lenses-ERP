@@ -345,18 +345,18 @@ public static class InventoryEndpoints
         var balancesByKey = pageBalances.ToDictionary(balance => (balance.LocationId, balance.SkuId));
         var loosePieces = await LoadLoosePieceCountsAsync(inventoryDbContext, pageCombinations.Select(value => (value.Location.Id, value.Sku.Id)), cancellationToken);
         var skuLookup = pageCombinations.Select(value => value.Sku).DistinctBy(value => value.Id).ToDictionary(value => value.Id);
-            var pageItems = pageCombinations.Select(value =>
-        {
-            var pieces = loosePieces.GetValueOrDefault((value.Location.Id, value.Sku.Id));
-            return balancesByKey.TryGetValue((value.Location.Id, value.Sku.Id), out var balance)
-                ? ToResponse(balance, skuLookup, pieces.Available, pieces.Held)
-                : ToZeroStockResponse(value.Location, value.Sku, pieces.Available, pieces.Held);
-            }).OrderBy(value => value.LocationName, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(value => skuLookup[value.SkuId].ProductName, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(value => skuLookup[value.SkuId].ColorName ?? "", StringComparer.OrdinalIgnoreCase)
-                .ThenBy(value => SignedPower(skuLookup[value.SkuId].PowerSign, skuLookup[value.SkuId].PowerValue).HasValue ? 0 : 1)
-                .ThenBy(value => SignedPower(skuLookup[value.SkuId].PowerSign, skuLookup[value.SkuId].PowerValue))
-                .ThenBy(value => value.SkuCode, StringComparer.OrdinalIgnoreCase).ToList();
+        var pageItems = pageCombinations.Select(value =>
+    {
+        var pieces = loosePieces.GetValueOrDefault((value.Location.Id, value.Sku.Id));
+        return balancesByKey.TryGetValue((value.Location.Id, value.Sku.Id), out var balance)
+            ? ToResponse(balance, skuLookup, pieces.Available, pieces.Held)
+            : ToZeroStockResponse(value.Location, value.Sku, pieces.Available, pieces.Held);
+    }).OrderBy(value => value.LocationName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(value => skuLookup[value.SkuId].ProductName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(value => skuLookup[value.SkuId].ColorName ?? "", StringComparer.OrdinalIgnoreCase)
+            .ThenBy(value => SignedPower(skuLookup[value.SkuId].PowerSign, skuLookup[value.SkuId].PowerValue).HasValue ? 0 : 1)
+            .ThenBy(value => SignedPower(skuLookup[value.SkuId].PowerSign, skuLookup[value.SkuId].PowerValue))
+            .ThenBy(value => value.SkuCode, StringComparer.OrdinalIgnoreCase).ToList();
 
         return Results.Ok(new PagedResult<StockBalanceResponse>(pageItems, request.Page, request.PageSize, totalCount));
     }
@@ -951,7 +951,8 @@ public static class InventoryEndpoints
             .ThenBy(lot => lot.Id).Skip(request.Skip).Take(request.PageSize).ToListAsync(cancellationToken);
         var holds = await LoadActiveLoosePieceHoldsAsync(inventoryDbContext, lots.Select(lot => lot.Id).ToArray(), cancellationToken);
         var skus = await LoadSkuLookupAsync(catalogDbContext, lots.Select(lot => lot.SkuId), cancellationToken);
-        var items = lots.Select(lot => {
+        var items = lots.Select(lot =>
+        {
             skus.TryGetValue(lot.SkuId, out var sku);
             return new PieceLotResponse(lot.Id, lot.LocationId, lot.Location.Name, lot.SkuId,
                 sku?.SkuCode, sku?.ProductName, lot.LotNumber, lot.PieceExpiryDate,

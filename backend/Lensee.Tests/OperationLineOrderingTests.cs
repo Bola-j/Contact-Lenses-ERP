@@ -18,10 +18,18 @@ public sealed class OperationLineOrderingTests
         var solutionId = Guid.NewGuid();
         OperationLine Line(string name, Guid productId, string type, string? color, string? sign, decimal? power, string? size) => new()
         {
-            Id = Guid.NewGuid(), SkuId = Guid.NewGuid(), ProductNameSnapshot = name,
-            SkuCodeSnapshot = Guid.NewGuid().ToString(), ProductIdSnapshot = productId,
-            ProductTypeSnapshot = type, ColorNameSnapshot = color, PowerSignSnapshot = sign,
-            PowerValueSnapshot = power, SizeSnapshot = size, Section = "Standard", EntryMode = "Packs"
+            Id = Guid.NewGuid(),
+            SkuId = Guid.NewGuid(),
+            ProductNameSnapshot = name,
+            SkuCodeSnapshot = Guid.NewGuid().ToString(),
+            ProductIdSnapshot = productId,
+            ProductTypeSnapshot = type,
+            ColorNameSnapshot = color,
+            PowerSignSnapshot = sign,
+            PowerValueSnapshot = power,
+            SizeSnapshot = size,
+            Section = "Standard",
+            EntryMode = "Packs"
         };
         var plus = Line("Lens", lensId, "Lens", "Blue", "+", 2m, null);
         var minus = Line("Lens", lensId, "Lens", "Blue", "-", 10m, null);

@@ -128,70 +128,70 @@ public sealed partial class BusinessReferenceResolver(
             switch (prefix)
             {
                 case "OP":
-                {
-                    var db = services.GetService<OperationsDbContext>();
-                    if (db is null) return null;
-                    var ops = await db.OperationLogs.AsNoTracking()
-                        .Select(o => new { o.Id, o.OperationNumber })
-                        .ToListAsync(cancellationToken);
-                    return ops.FirstOrDefault(o => o.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.OperationNumber;
-                }
+                    {
+                        var db = services.GetService<OperationsDbContext>();
+                        if (db is null) return null;
+                        var ops = await db.OperationLogs.AsNoTracking()
+                            .Select(o => new { o.Id, o.OperationNumber })
+                            .ToListAsync(cancellationToken);
+                        return ops.FirstOrDefault(o => o.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.OperationNumber;
+                    }
                 case "PAY":
-                {
-                    var db = services.GetService<PaymentsDbContext>();
-                    if (db is null) return null;
-                    var logs = await db.MainPaymentLogs.AsNoTracking().Select(x => new { x.Id, x.Reference }).ToListAsync(cancellationToken);
-                    var hit = logs.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.Reference;
-                    if (!string.IsNullOrWhiteSpace(hit)) return hit;
-                    var cols = await db.MerchantAccountCollectionDrafts.AsNoTracking().Select(x => new { x.Id, x.Reference }).ToListAsync(cancellationToken);
-                    hit = cols.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.Reference;
-                    if (!string.IsNullOrWhiteSpace(hit)) return hit;
-                    var subs = await db.InstallmentSubLogs.AsNoTracking().Select(x => new { x.Id, x.Reference }).ToListAsync(cancellationToken);
-                    hit = subs.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.Reference;
-                    if (!string.IsNullOrWhiteSpace(hit)) return hit;
-                    var cash = await db.CashRecords.AsNoTracking().Select(x => new { x.Id, x.Reference }).ToListAsync(cancellationToken);
-                    hit = cash.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.Reference;
-                    if (!string.IsNullOrWhiteSpace(hit)) return hit;
-                    var adjs = await db.FinancialAdjustments.AsNoTracking().Select(x => new { x.Id, x.Reference }).ToListAsync(cancellationToken);
-                    return adjs.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.Reference;
-                }
+                    {
+                        var db = services.GetService<PaymentsDbContext>();
+                        if (db is null) return null;
+                        var logs = await db.MainPaymentLogs.AsNoTracking().Select(x => new { x.Id, x.Reference }).ToListAsync(cancellationToken);
+                        var hit = logs.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.Reference;
+                        if (!string.IsNullOrWhiteSpace(hit)) return hit;
+                        var cols = await db.MerchantAccountCollectionDrafts.AsNoTracking().Select(x => new { x.Id, x.Reference }).ToListAsync(cancellationToken);
+                        hit = cols.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.Reference;
+                        if (!string.IsNullOrWhiteSpace(hit)) return hit;
+                        var subs = await db.InstallmentSubLogs.AsNoTracking().Select(x => new { x.Id, x.Reference }).ToListAsync(cancellationToken);
+                        hit = subs.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.Reference;
+                        if (!string.IsNullOrWhiteSpace(hit)) return hit;
+                        var cash = await db.CashRecords.AsNoTracking().Select(x => new { x.Id, x.Reference }).ToListAsync(cancellationToken);
+                        hit = cash.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.Reference;
+                        if (!string.IsNullOrWhiteSpace(hit)) return hit;
+                        var adjs = await db.FinancialAdjustments.AsNoTracking().Select(x => new { x.Id, x.Reference }).ToListAsync(cancellationToken);
+                        return adjs.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.Reference;
+                    }
                 case "MER":
-                {
-                    var db = services.GetService<CrmDbContext>();
-                    if (db is null) return null;
-                    var items = await db.Merchants.AsNoTracking().Select(x => new { x.Id, x.Reference, x.BusinessName }).ToListAsync(cancellationToken);
-                    var hit = items.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase));
-                    return hit is null ? null : string.IsNullOrWhiteSpace(hit.BusinessName) ? hit.Reference : $"{hit.BusinessName} ({hit.Reference})";
-                }
+                    {
+                        var db = services.GetService<CrmDbContext>();
+                        if (db is null) return null;
+                        var items = await db.Merchants.AsNoTracking().Select(x => new { x.Id, x.Reference, x.BusinessName }).ToListAsync(cancellationToken);
+                        var hit = items.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase));
+                        return hit is null ? null : string.IsNullOrWhiteSpace(hit.BusinessName) ? hit.Reference : $"{hit.BusinessName} ({hit.Reference})";
+                    }
                 case "REP":
-                {
-                    var db = services.GetService<CrmDbContext>();
-                    if (db is null) return null;
-                    var items = await db.Representatives.AsNoTracking().Select(x => new { x.Id, x.Reference, x.Name }).ToListAsync(cancellationToken);
-                    var hit = items.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase));
-                    return hit is null ? null : string.IsNullOrWhiteSpace(hit.Name) ? hit.Reference : $"{hit.Name} ({hit.Reference})";
-                }
+                    {
+                        var db = services.GetService<CrmDbContext>();
+                        if (db is null) return null;
+                        var items = await db.Representatives.AsNoTracking().Select(x => new { x.Id, x.Reference, x.Name }).ToListAsync(cancellationToken);
+                        var hit = items.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase));
+                        return hit is null ? null : string.IsNullOrWhiteSpace(hit.Name) ? hit.Reference : $"{hit.Name} ({hit.Reference})";
+                    }
                 case "SUP":
-                {
-                    var db = services.GetService<OperationsDbContext>();
-                    if (db is null) return null;
-                    var items = await db.SupplyShipments.AsNoTracking().Select(x => new { x.Id, x.ShipmentNumber }).ToListAsync(cancellationToken);
-                    return items.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.ShipmentNumber;
-                }
+                    {
+                        var db = services.GetService<OperationsDbContext>();
+                        if (db is null) return null;
+                        var items = await db.SupplyShipments.AsNoTracking().Select(x => new { x.Id, x.ShipmentNumber }).ToListAsync(cancellationToken);
+                        return items.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.ShipmentNumber;
+                    }
                 case "STK":
-                {
-                    var db = services.GetService<OperationsDbContext>();
-                    if (db is null) return null;
-                    var items = await db.StocktakeSessions.AsNoTracking().Select(x => new { x.Id, x.SessionNumber }).ToListAsync(cancellationToken);
-                    return items.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.SessionNumber;
-                }
+                    {
+                        var db = services.GetService<OperationsDbContext>();
+                        if (db is null) return null;
+                        var items = await db.StocktakeSessions.AsNoTracking().Select(x => new { x.Id, x.SessionNumber }).ToListAsync(cancellationToken);
+                        return items.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.SessionNumber;
+                    }
                 case "NTF":
-                {
-                    var db = services.GetService<NotificationsDbContext>();
-                    if (db is null) return null;
-                    var items = await db.NotificationLogs.AsNoTracking().Select(x => new { x.Id, x.NotificationNumber }).ToListAsync(cancellationToken);
-                    return items.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.NotificationNumber;
-                }
+                    {
+                        var db = services.GetService<NotificationsDbContext>();
+                        if (db is null) return null;
+                        var items = await db.NotificationLogs.AsNoTracking().Select(x => new { x.Id, x.NotificationNumber }).ToListAsync(cancellationToken);
+                        return items.FirstOrDefault(x => x.Id.ToString("N").EndsWith(suffix20, StringComparison.OrdinalIgnoreCase))?.NotificationNumber;
+                    }
                 default:
                     return null;
             }

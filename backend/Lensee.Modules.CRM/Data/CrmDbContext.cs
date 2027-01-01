@@ -10,8 +10,7 @@ namespace Lensee.Modules.CRM.Data;
 
 public partial class CrmDbContext : DbContext
 {
-    private static long _inMemoryMerchantCounter;
-    private static long _inMemoryRepresentativeCounter;
+    private static readonly SemaphoreSlim InMemoryReferenceGate = new(1, 1);
 
     public CrmDbContext(DbContextOptions<CrmDbContext> options)
         : base(options)
@@ -26,35 +25,94 @@ public partial class CrmDbContext : DbContext
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
-        AssignInMemoryReferences();
+        if (!Database.IsRelational())
+        {
+            InMemoryReferenceGate.Wait();
+            try
+            {
+                AssignInMemoryReferences();
+                return base.SaveChanges(acceptAllChangesOnSuccess);
+            }
+            finally
+            {
+                InMemoryReferenceGate.Release();
+            }
+        }
+
         return base.SaveChanges(acceptAllChangesOnSuccess);
     }
 
-    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
-        AssignInMemoryReferences();
-        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        if (!Database.IsRelational())
+        {
+            await InMemoryReferenceGate.WaitAsync(cancellationToken);
+            try
+            {
+                AssignInMemoryReferences();
+                return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+            }
+            finally
+            {
+                InMemoryReferenceGate.Release();
+            }
+        }
+
+        return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
     }
 
     private void AssignInMemoryReferences()
     {
-        if (Database.IsRelational()) return;
-        foreach (var entry in ChangeTracker.Entries<Merchant>().Where(entry => entry.State == EntityState.Added))
+        AssignSequential(Merchants, "MER", static e => e.Reference, static (e, v) => e.Reference = v);
+        AssignSequential(Representatives, "REP", static e => e.Reference, static (e, v) => e.Reference = v);
+    }
+
+    private void AssignSequential<TEntity>(
+        DbSet<TEntity> dbSet,
+        string prefix,
+        Func<TEntity, string?> getter,
+        Action<TEntity, string> setter)
+        where TEntity : class
+    {
+        ChangeTracker.DetectChanges();
+
+        var pending = ChangeTracker.Entries<TEntity>()
+            .Where(entry => entry.State == EntityState.Added && string.IsNullOrWhiteSpace(getter(entry.Entity)))
+            .ToList();
+        if (pending.Count == 0)
         {
-            if (string.IsNullOrWhiteSpace(entry.Entity.Reference))
-            {
-                var next = Interlocked.Increment(ref _inMemoryMerchantCounter);
-                entry.Entity.Reference = string.Create(CultureInfo.InvariantCulture, $"MER-{next:D12}");
-            }
+            return;
         }
-        foreach (var entry in ChangeTracker.Entries<Representative>().Where(entry => entry.State == EntityState.Added))
+
+        var tokenPrefix = $"{prefix}-";
+        var persistedMax = dbSet.AsNoTracking()
+            .AsEnumerable()
+            .Select(entity => ParseSequentialNumber(getter(entity), tokenPrefix))
+            .DefaultIfEmpty(0L)
+            .Max();
+        var localMax = dbSet.Local
+            .Select(entity => ParseSequentialNumber(getter(entity), tokenPrefix))
+            .DefaultIfEmpty(0L)
+            .Max();
+        var next = Math.Max(persistedMax, localMax);
+
+        foreach (var entry in pending)
         {
-            if (string.IsNullOrWhiteSpace(entry.Entity.Reference))
-            {
-                var next = Interlocked.Increment(ref _inMemoryRepresentativeCounter);
-                entry.Entity.Reference = string.Create(CultureInfo.InvariantCulture, $"REP-{next:D12}");
-            }
+            next++;
+            setter(entry.Entity, string.Create(CultureInfo.InvariantCulture, $"{tokenPrefix}{next:D12}"));
         }
+    }
+
+    private static long ParseSequentialNumber(string? value, string prefix)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return 0L;
+        }
+
+        return long.TryParse(value[prefix.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : 0L;
     }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)

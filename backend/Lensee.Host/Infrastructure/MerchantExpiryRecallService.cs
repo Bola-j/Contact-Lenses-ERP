@@ -370,11 +370,11 @@ public sealed class MerchantExpiryRecallService
             .ToListAsync(cancellationToken);
         var packLineIds = sourceLines.Where(value => value.EntryMode == "Packs").Select(value => value.Id).ToArray();
         var packReturns = await (from allocation in _operations.OperationLineSourceAllocations.AsNoTracking()
-                                     join target in _operations.OperationLines.AsNoTracking() on allocation.TargetOperationLineId equals target.Id
-                                     join targetOperation in _operations.OperationLogs.AsNoTracking() on target.OperationId equals targetOperation.Id
-                                     where packLineIds.Contains(allocation.SourceOperationLineId) && !targetOperation.IsDeleted &&
-                                           (targetOperation.Status == "Confirmed" || targetOperation.Status == "Completed" || targetOperation.Status == "Received")
-                                     select new { allocation.SourceOperationLineId, allocation.SourceBatchId, allocation.Quantity, target.EntryMode, target.PiecesPerPackSnapshot })
+                                 join target in _operations.OperationLines.AsNoTracking() on allocation.TargetOperationLineId equals target.Id
+                                 join targetOperation in _operations.OperationLogs.AsNoTracking() on target.OperationId equals targetOperation.Id
+                                 where packLineIds.Contains(allocation.SourceOperationLineId) && !targetOperation.IsDeleted &&
+                                       (targetOperation.Status == "Confirmed" || targetOperation.Status == "Completed" || targetOperation.Status == "Received")
+                                 select new { allocation.SourceOperationLineId, allocation.SourceBatchId, allocation.Quantity, target.EntryMode, target.PiecesPerPackSnapshot })
             .ToListAsync(cancellationToken);
         var alreadyReturnedByBatch = packReturns.GroupBy(value => (value.SourceOperationLineId, value.SourceBatchId))
             .ToDictionary(group => group.Key, group => group.Sum(value => value.EntryMode == "Packs" && value.PiecesPerPackSnapshot is > 0
@@ -385,9 +385,13 @@ public sealed class MerchantExpiryRecallService
                                        join targetOperation in _operations.OperationLogs.AsNoTracking() on target.OperationId equals targetOperation.Id
                                        where allocation.SourceOpenedPieceLotId.HasValue && !targetOperation.IsDeleted &&
                                              (targetOperation.Status == "Confirmed" || targetOperation.Status == "Completed" || targetOperation.Status == "Received")
-                                       group new { allocation.SourceOperationLineId, PieceLotId = allocation.SourceOpenedPieceLotId!.Value,
+                                       group new
+                                       {
+                                           allocation.SourceOperationLineId,
+                                           PieceLotId = allocation.SourceOpenedPieceLotId!.Value,
                                            Quantity = allocation.EntryMode == "Packs" && target.PiecesPerPackSnapshot.HasValue && target.PiecesPerPackSnapshot.Value > 0
-                                               ? allocation.Quantity * target.PiecesPerPackSnapshot.Value : allocation.Quantity }
+                                               ? allocation.Quantity * target.PiecesPerPackSnapshot.Value : allocation.Quantity
+                                       }
                                            by new { allocation.SourceOperationLineId, PieceLotId = allocation.SourceOpenedPieceLotId!.Value } into grouped
                                        select new { grouped.Key.SourceOperationLineId, grouped.Key.PieceLotId, Quantity = grouped.Sum(value => value.Quantity) })
             .ToDictionaryAsync(value => (value.SourceOperationLineId, value.PieceLotId), value => value.Quantity, cancellationToken);
@@ -539,12 +543,21 @@ public sealed class MerchantExpiryRecallService
                 var firstSource = entry.Selected.Count > 0 ? entry.Selected[0].Candidate : null;
                 var packLine = new OperationLine
                 {
-                    Id = Guid.NewGuid(), OperationId = operation.Id, SkuId = sku.Id,
-                    ProductNameSnapshot = sku.Product.Name, SkuCodeSnapshot = sku.SkuCode,
-                    MerchantNameSnapshot = merchant.BusinessName, Section = mode == "Change" ? "ChangeOut" : "Standard",
-                    Quantity = requested.Quantity, EntryMode = "Packs", PiecesPerPackSnapshot = sku.Product.PiecesPerPack,
-                    UnitPrice = 0, LineTotal = 0, LotNumber = EmptyToNull(firstSource?.LotNumber),
-                    ExpiryDate = firstSource?.ExpiryDate ?? recall.ExpiryDate, LineNotes = request.Notes
+                    Id = Guid.NewGuid(),
+                    OperationId = operation.Id,
+                    SkuId = sku.Id,
+                    ProductNameSnapshot = sku.Product.Name,
+                    SkuCodeSnapshot = sku.SkuCode,
+                    MerchantNameSnapshot = merchant.BusinessName,
+                    Section = mode == "Change" ? "ChangeOut" : "Standard",
+                    Quantity = requested.Quantity,
+                    EntryMode = "Packs",
+                    PiecesPerPackSnapshot = sku.Product.PiecesPerPack,
+                    UnitPrice = 0,
+                    LineTotal = 0,
+                    LotNumber = EmptyToNull(firstSource?.LotNumber),
+                    ExpiryDate = firstSource?.ExpiryDate ?? recall.ExpiryDate,
+                    LineNotes = request.Notes
                 };
                 OperationLineOrdering.Capture(packLine, sku);
                 operation.OperationLines.Add(packLine);
@@ -569,11 +582,20 @@ public sealed class MerchantExpiryRecallService
                 // confirm flow handles any product-level discrepancy.
                 var unallocatedLine = new OperationLine
                 {
-                    Id = Guid.NewGuid(), OperationId = operation.Id, SkuId = sku.Id,
-                    ProductNameSnapshot = sku.Product.Name, SkuCodeSnapshot = sku.SkuCode,
-                    MerchantNameSnapshot = merchant.BusinessName, Section = mode == "Change" ? "ChangeOut" : "Standard",
-                    Quantity = entry.UnallocatedPieces, EntryMode = "Pieces", PiecesPerPackSnapshot = sku.Product.PiecesPerPack,
-                    UnitPrice = 0, LineTotal = 0, LotNumber = null, ExpiryDate = recall.ExpiryDate,
+                    Id = Guid.NewGuid(),
+                    OperationId = operation.Id,
+                    SkuId = sku.Id,
+                    ProductNameSnapshot = sku.Product.Name,
+                    SkuCodeSnapshot = sku.SkuCode,
+                    MerchantNameSnapshot = merchant.BusinessName,
+                    Section = mode == "Change" ? "ChangeOut" : "Standard",
+                    Quantity = entry.UnallocatedPieces,
+                    EntryMode = "Pieces",
+                    PiecesPerPackSnapshot = sku.Product.PiecesPerPack,
+                    UnitPrice = 0,
+                    LineTotal = 0,
+                    LotNumber = null,
+                    ExpiryDate = recall.ExpiryDate,
                     LineNotes = string.IsNullOrWhiteSpace(request.Notes)
                         ? "Some source sale allocations were unavailable; verify the physical expiry batch before confirmation."
                         : request.Notes.Trim()
@@ -623,20 +645,20 @@ public sealed class MerchantExpiryRecallService
                     operation.Notes,
                     Lines = operation.OperationLines.Select(line => new
                     {
-                            line.SkuId,
-                            SkuCode = line.SkuCodeSnapshot,
-                            ProductName = line.ProductNameSnapshot,
-                            line.Section,
-                            line.Quantity,
-                            line.NormalQuantity,
-                            line.ExceptionQuantity,
-                            line.EntryMode,
-                            line.BonusQuantity,
-                            line.UnitPrice,
-                            line.LineTotal,
-                            line.LotNumber,
-                            line.ExpiryDate,
-                            Notes = line.LineNotes
+                        line.SkuId,
+                        SkuCode = line.SkuCodeSnapshot,
+                        ProductName = line.ProductNameSnapshot,
+                        line.Section,
+                        line.Quantity,
+                        line.NormalQuantity,
+                        line.ExceptionQuantity,
+                        line.EntryMode,
+                        line.BonusQuantity,
+                        line.UnitPrice,
+                        line.LineTotal,
+                        line.LotNumber,
+                        line.ExpiryDate,
+                        Notes = line.LineNotes
                     }).ToArray(),
                     TransferAllocations = Array.Empty<object>()
                 }, JsonOptions),
@@ -928,13 +950,20 @@ public sealed class MerchantExpiryRecallService
         var history = await _history.LoadAsync(operation.ClientId, operation.Id, cancellationToken);
         var returnLineIds = returnedLines.Select(line => line.Id).ToArray();
         var sourceLinks = await (from allocation in _operations.OperationLineSourceAllocations.AsNoTracking()
-            join source in _operations.OperationLines.AsNoTracking() on allocation.SourceOperationLineId equals source.Id
-            join sale in _operations.OperationLogs.AsNoTracking() on source.OperationId equals sale.Id
-            where returnLineIds.Contains(allocation.TargetOperationLineId) &&
-                allocation.SourceOperationId == sale.Id && sale.ClientId == merchantId && !sale.IsDeleted &&
-                (sale.OperationType == "WholesaleSale" || sale.OperationType == "RetailSale") && sale.Status == "Completed"
-            select new { allocation.TargetOperationLineId, allocation.Quantity, allocation.EntryMode,
-                source.SkuId, source.LotNumber, source.ExpiryDate }).ToListAsync(cancellationToken);
+                                 join source in _operations.OperationLines.AsNoTracking() on allocation.SourceOperationLineId equals source.Id
+                                 join sale in _operations.OperationLogs.AsNoTracking() on source.OperationId equals sale.Id
+                                 where returnLineIds.Contains(allocation.TargetOperationLineId) &&
+                                     allocation.SourceOperationId == sale.Id && sale.ClientId == merchantId && !sale.IsDeleted &&
+                                     (sale.OperationType == "WholesaleSale" || sale.OperationType == "RetailSale") && sale.Status == "Completed"
+                                 select new
+                                 {
+                                     allocation.TargetOperationLineId,
+                                     allocation.Quantity,
+                                     allocation.EntryMode,
+                                     source.SkuId,
+                                     source.LotNumber,
+                                     source.ExpiryDate
+                                 }).ToListAsync(cancellationToken);
         RecallIdentity ResolveKey(OperationLine line)
         {
             var key = RecallKey(line, merchantId);

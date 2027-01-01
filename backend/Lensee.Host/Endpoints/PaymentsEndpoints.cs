@@ -796,10 +796,13 @@ public static class PaymentsEndpoints
                 notes = value.Notes,
                 allocations = value.AllocationsJson,
                 allocationDetails = approvalEffects.TryGetValue(value.Id, out var effect)
-                    ? effect.Select(allocation => new { operationId = allocation.OperationId,
+                    ? effect.Select(allocation => new
+                    {
+                        operationId = allocation.OperationId,
                         kind = allocation.Kind,
                         operationNumber = allocation.OperationId is { } targetId ? operationRefs.GetValueOrDefault(targetId)?.OperationNumber : null,
-                        amount = allocation.Amount }).ToArray()
+                        amount = allocation.Amount
+                    }).ToArray()
                     : null,
                 permittedActions = CollectionPermittedActions(value.Status),
                 assignedTo = value.AssignedTo,
@@ -5237,7 +5240,8 @@ public static class PaymentsEndpoints
             balance.AdditionalCharges,
             balance.BalanceReductions,
             balance.PendingCollections,
-            balance.CompletedRefunds) { Reference = log.Reference, RecordKind = "OtherPayment" };
+            balance.CompletedRefunds)
+        { Reference = log.Reference, RecordKind = "OtherPayment" };
     }
 
     private static PaymentLogDetailResponse ToDetailResponse(

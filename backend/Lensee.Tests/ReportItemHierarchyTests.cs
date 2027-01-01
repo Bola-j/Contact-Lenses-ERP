@@ -12,7 +12,9 @@ public sealed class ReportItemHierarchyTests
         var variants = new[] { "+2.00", "-1.00", "-3.00", "250 ml", "1 l" };
         var items = variants.Select((variant, index) => first with
         {
-            SkuId = Guid.NewGuid(), SkuCode = $"SKU-{5 - index}", Variant = $"Blue · {variant}"
+            SkuId = Guid.NewGuid(),
+            SkuCode = $"SKU-{5 - index}",
+            Variant = $"Blue · {variant}"
         });
 
         var groups = ReportItemHierarchy.Group(items, ReportItemGroupingLevel.Sku);

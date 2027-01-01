@@ -401,7 +401,11 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
 
         var accepted = await client.PostAsJsonAsync("/api/v1/operations", new
         {
-            sale.operationType, sale.sourceLocationId, sale.merchantId, paymentMethod = "MerchantAccount", sale.lines
+            sale.operationType,
+            sale.sourceLocationId,
+            sale.merchantId,
+            paymentMethod = "MerchantAccount",
+            sale.lines
         });
         Assert.True(accepted.IsSuccessStatusCode, await accepted.Content.ReadAsStringAsync());
     }
@@ -956,9 +960,13 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         var inventory = scope.ServiceProvider.GetRequiredService<InventoryDbContext>();
         inventory.InventoryBatches.Add(new InventoryBatch
         {
-            Id = Guid.NewGuid(), LocationId = seed.MainLocationId, SkuId = missingSku,
-            LotNumber = "MISSING-CATALOG", ExpiryDate = _factory.GetEgyptToday().AddYears(1),
-            Quantity = 4, CreatedAt = DateTime.UtcNow
+            Id = Guid.NewGuid(),
+            LocationId = seed.MainLocationId,
+            SkuId = missingSku,
+            LotNumber = "MISSING-CATALOG",
+            ExpiryDate = _factory.GetEgyptToday().AddYears(1),
+            Quantity = 4,
+            CreatedAt = DateTime.UtcNow
         });
         await inventory.SaveChangesAsync();
         var service = scope.ServiceProvider.GetRequiredService<TargetReplenishmentService>();
@@ -2085,9 +2093,14 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
 
         var opening = new MerchantOpeningBalanceCharge
         {
-            Id = Guid.NewGuid(), MerchantId = merchantId, Amount = 100m,
-            AsOfDate = DateOnly.FromDateTime(now), Description = "Recorded test opening balance",
-            Status = "Draft", CreatedBy = actorId, CreatedAt = now
+            Id = Guid.NewGuid(),
+            MerchantId = merchantId,
+            Amount = 100m,
+            AsOfDate = DateOnly.FromDateTime(now),
+            Description = "Recorded test opening balance",
+            Status = "Draft",
+            CreatedBy = actorId,
+            CreatedAt = now
         };
         payments.MerchantOpeningBalanceCharges.Add(opening);
         await payments.SaveChangesAsync();
@@ -2170,8 +2183,17 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
 
         var other = Guid.NewGuid();
         var otherSale = Guid.NewGuid();
-        var opening = new MerchantOpeningBalanceCharge { Id = Guid.NewGuid(), MerchantId = other, Amount = 100m,
-            AsOfDate = DateOnly.FromDateTime(now), Description = "Opening", Status = "Draft", CreatedBy = actor, CreatedAt = now };
+        var opening = new MerchantOpeningBalanceCharge
+        {
+            Id = Guid.NewGuid(),
+            MerchantId = other,
+            Amount = 100m,
+            AsOfDate = DateOnly.FromDateTime(now),
+            Description = "Opening",
+            Status = "Draft",
+            CreatedBy = actor,
+            CreatedAt = now
+        };
         payments.MerchantOpeningBalanceCharges.Add(opening);
         await payments.SaveChangesAsync();
         await service.PostOpeningBalanceAsync(opening, actor, now, default);
@@ -3613,9 +3635,15 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
             var operationId = Guid.NewGuid();
             operations.OperationLogs.Add(new OperationLog
             {
-                Id = operationId, OperationNumber = $"TEST-CROSS-SKU-RETURN-{operationId:N}", OperationType = "Return",
-                Status = "Confirmed", ClientId = merchantId, SourceLocationId = seed.MainLocationId,
-                CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow, ConfirmedAt = DateTime.UtcNow,
+                Id = operationId,
+                OperationNumber = $"TEST-CROSS-SKU-RETURN-{operationId:N}",
+                OperationType = "Return",
+                Status = "Confirmed",
+                ClientId = merchantId,
+                SourceLocationId = seed.MainLocationId,
+                CreatedBy = Guid.NewGuid(),
+                CreatedAt = DateTime.UtcNow,
+                ConfirmedAt = DateTime.UtcNow,
                 OperationLines = [new OperationLine
                 {
                     Id = Guid.NewGuid(), SkuId = siblingSkuId, SkuCodeSnapshot = "TEST-SKU-B",
@@ -3679,14 +3707,20 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         var recall = Assert.Single(recalls!.Where(value => value.ExpiryDate == firstExpiry));
         var firstReturn = await CreateOperationAsync(admin, new
         {
-            operationType = "Return", sourceLocationId = seed.MainLocationId, merchantId, paymentMethod = "MerchantAccount",
+            operationType = "Return",
+            sourceLocationId = seed.MainLocationId,
+            merchantId,
+            paymentMethod = "MerchantAccount",
             lines = new[] { new { skuId = seed.SkuId, pieceQuantity = 1, entryMode = "Pieces", unitPrice = 10m, lotNumber = "EXPIRY-GROUP-A", expiryDate = firstExpiry.ToString("yyyy-MM-dd") } }
         });
         Assert.Equal(HttpStatusCode.NoContent, (await admin.PostAsync($"/api/v1/operations/{firstReturn.Id}/confirm", null)).StatusCode);
 
         var secondReturn = await CreateOperationAsync(admin, new
         {
-            operationType = "Return", sourceLocationId = seed.MainLocationId, merchantId, paymentMethod = "MerchantAccount",
+            operationType = "Return",
+            sourceLocationId = seed.MainLocationId,
+            merchantId,
+            paymentMethod = "MerchantAccount",
             lines = new[] { new { skuId = seed.SkuId, pieceQuantity = 1, entryMode = "Pieces", unitPrice = 10m, lotNumber = "EXPIRY-GROUP-A", expiryDate = firstExpiry.ToString("yyyy-MM-dd") } }
         });
         using (var scope = _factory.Services.CreateScope())
@@ -3763,17 +3797,35 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
             var priorChangeId = Guid.NewGuid();
             var priorOut = new OperationLine
             {
-                Id = Guid.NewGuid(), OperationId = priorChangeId, SkuId = seed.SkuId,
-                SkuCodeSnapshot = saleLine.SkuCodeSnapshot, ProductNameSnapshot = saleLine.ProductNameSnapshot,
-                Section = "ChangeOut", Quantity = 1, EntryMode = "Pieces", PiecesPerPackSnapshot = 1,
-                UnitPrice = 0m, LineTotal = 0m, LotNumber = "MIXED-SOURCE", ExpiryDate = expiry
+                Id = Guid.NewGuid(),
+                OperationId = priorChangeId,
+                SkuId = seed.SkuId,
+                SkuCodeSnapshot = saleLine.SkuCodeSnapshot,
+                ProductNameSnapshot = saleLine.ProductNameSnapshot,
+                Section = "ChangeOut",
+                Quantity = 1,
+                EntryMode = "Pieces",
+                PiecesPerPackSnapshot = 1,
+                UnitPrice = 0m,
+                LineTotal = 0m,
+                LotNumber = "MIXED-SOURCE",
+                ExpiryDate = expiry
             };
             var priorIn = new OperationLine
             {
-                Id = Guid.NewGuid(), OperationId = priorChangeId, SkuId = seed.SkuId,
-                SkuCodeSnapshot = saleLine.SkuCodeSnapshot, ProductNameSnapshot = saleLine.ProductNameSnapshot,
-                Section = "ChangeIn", Quantity = 1, EntryMode = "Pieces", PiecesPerPackSnapshot = 1,
-                UnitPrice = 0m, LineTotal = 0m, LotNumber = "MIXED-SOURCE", ExpiryDate = expiry
+                Id = Guid.NewGuid(),
+                OperationId = priorChangeId,
+                SkuId = seed.SkuId,
+                SkuCodeSnapshot = saleLine.SkuCodeSnapshot,
+                ProductNameSnapshot = saleLine.ProductNameSnapshot,
+                Section = "ChangeIn",
+                Quantity = 1,
+                EntryMode = "Pieces",
+                PiecesPerPackSnapshot = 1,
+                UnitPrice = 0m,
+                LineTotal = 0m,
+                LotNumber = "MIXED-SOURCE",
+                ExpiryDate = expiry
             };
             operations.OperationLogs.Add(new OperationLog
             {
@@ -3791,9 +3843,17 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
             await operations.SaveChangesAsync();
             operations.OperationLineSourceAllocations.Add(new OperationLineSourceAllocation
             {
-                Id = Guid.NewGuid(), TargetOperationLineId = priorOut.Id, SourceOperationId = sale.Id,
-                SourceOperationLineId = saleLine.Id, SkuId = seed.SkuId, SourceBatchId = firstBatchId,
-                EntryMode = "Pieces", LotNumber = "MIXED-SOURCE", ExpiryDate = expiry, Quantity = 1, CreatedAt = DateTime.UtcNow,
+                Id = Guid.NewGuid(),
+                TargetOperationLineId = priorOut.Id,
+                SourceOperationId = sale.Id,
+                SourceOperationLineId = saleLine.Id,
+                SkuId = seed.SkuId,
+                SourceBatchId = firstBatchId,
+                EntryMode = "Pieces",
+                LotNumber = "MIXED-SOURCE",
+                ExpiryDate = expiry,
+                Quantity = 1,
+                CreatedAt = DateTime.UtcNow,
                 TargetOperationLine = priorOut
             });
             await operations.SaveChangesAsync();
@@ -3840,7 +3900,9 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
 
         var returned = await CreateOperationAsync(client, new
         {
-            operationType = "Return", sourceLocationId = seed.MainLocationId, merchantId,
+            operationType = "Return",
+            sourceLocationId = seed.MainLocationId,
+            merchantId,
             lines = new[] { new { skuId = seed.SkuId, pieceQuantity = piecesPerPack, entryMode = "Pieces", unitPrice = 10m, lotNumber = "MIXED-SOURCE", expiryDate = expiry.ToString("yyyy-MM-dd"), sourceOperationId, sourceOperationLineId = sourceLineId, sourceBatchId = firstBatchId, normalQuantity = 0 } }
         });
         using (var scope = _factory.Services.CreateScope())
@@ -3858,7 +3920,9 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
 
         var linkedWithoutBatch = await CreateOperationAsync(client, new
         {
-            operationType = "Return", sourceLocationId = seed.MainLocationId, merchantId,
+            operationType = "Return",
+            sourceLocationId = seed.MainLocationId,
+            merchantId,
             lines = new[] { new { skuId = seed.SkuId, pieceQuantity = 11, entryMode = "Pieces", unitPrice = 10m, lotNumber = "MIXED-SOURCE", expiryDate = expiry.ToString("yyyy-MM-dd"), sourceOperationId, sourceOperationLineId = sourceLineId, sourceBatchId = (Guid?)null, normalQuantity = 0 } }
         });
         var linkedWithoutBatchConfirmation = await client.PostAsync($"/api/v1/operations/{linkedWithoutBatch.Id}/confirm", null);
@@ -3890,21 +3954,45 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
             inventory.OpenedPieceLots.AddRange(
                 new OpenedPieceLot
                 {
-                    Id = issuedLotId, LocationId = seed.MainLocationId, SkuId = seed.SkuId, SourceBatchId = batch.Id,
-                    LotNumber = batch.LotNumber, BatchExpiryDate = expiry, OpenedDate = _factory.GetEgyptToday(),
-                    LoosePieceQuantity = 0, CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow
+                    Id = issuedLotId,
+                    LocationId = seed.MainLocationId,
+                    SkuId = seed.SkuId,
+                    SourceBatchId = batch.Id,
+                    LotNumber = batch.LotNumber,
+                    BatchExpiryDate = expiry,
+                    OpenedDate = _factory.GetEgyptToday(),
+                    LoosePieceQuantity = 0,
+                    CreatedBy = Guid.NewGuid(),
+                    CreatedAt = DateTime.UtcNow
                 },
                 new OpenedPieceLot
                 {
-                    Id = unrelatedLotId, LocationId = seed.MainLocationId, SkuId = seed.SkuId, SourceBatchId = batch.Id,
-                    LotNumber = batch.LotNumber, BatchExpiryDate = expiry, OpenedDate = _factory.GetEgyptToday(),
-                    LoosePieceQuantity = 0, CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow
+                    Id = unrelatedLotId,
+                    LocationId = seed.MainLocationId,
+                    SkuId = seed.SkuId,
+                    SourceBatchId = batch.Id,
+                    LotNumber = batch.LotNumber,
+                    BatchExpiryDate = expiry,
+                    OpenedDate = _factory.GetEgyptToday(),
+                    LoosePieceQuantity = 0,
+                    CreatedBy = Guid.NewGuid(),
+                    CreatedAt = DateTime.UtcNow
                 });
             var saleLine = new OperationLine
             {
-                Id = sourceLineId, OperationId = sourceOperationId, SkuId = seed.SkuId, SkuCodeSnapshot = "TEST-SKU",
-                ProductNameSnapshot = "Test SKU", Section = "Standard", Quantity = 3, EntryMode = "Pieces",
-                PiecesPerPackSnapshot = 1, UnitPrice = 10m, LineTotal = 30m, LotNumber = batch.LotNumber, ExpiryDate = expiry,
+                Id = sourceLineId,
+                OperationId = sourceOperationId,
+                SkuId = seed.SkuId,
+                SkuCodeSnapshot = "TEST-SKU",
+                ProductNameSnapshot = "Test SKU",
+                Section = "Standard",
+                Quantity = 3,
+                EntryMode = "Pieces",
+                PiecesPerPackSnapshot = 1,
+                UnitPrice = 10m,
+                LineTotal = 30m,
+                LotNumber = batch.LotNumber,
+                ExpiryDate = expiry,
                 PieceAllocations = [new OperationLinePieceAllocation
                 {
                     Id = Guid.NewGuid(), OperationLineId = sourceLineId, OpenedPieceLotId = issuedLotId, SourceBatchId = batch.Id,
@@ -3914,9 +4002,15 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
             };
             operations.OperationLogs.Add(new OperationLog
             {
-                Id = sourceOperationId, OperationNumber = $"TEST-PIECE-LOT-SALE-{sourceOperationId:N}",
-                OperationType = "WholesaleSale", Status = "Completed", SourceLocationId = seed.MainLocationId,
-                ClientId = merchantId, CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow, ConfirmedAt = DateTime.UtcNow,
+                Id = sourceOperationId,
+                OperationNumber = $"TEST-PIECE-LOT-SALE-{sourceOperationId:N}",
+                OperationType = "WholesaleSale",
+                Status = "Completed",
+                SourceLocationId = seed.MainLocationId,
+                ClientId = merchantId,
+                CreatedBy = Guid.NewGuid(),
+                CreatedAt = DateTime.UtcNow,
+                ConfirmedAt = DateTime.UtcNow,
                 OperationLines = [saleLine]
             });
             await inventory.SaveChangesAsync();
@@ -3926,31 +4020,66 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         var changeId = Guid.NewGuid();
         var changeOut = new OperationLine
         {
-            Id = Guid.NewGuid(), OperationId = changeId, SkuId = seed.SkuId, SkuCodeSnapshot = "TEST-SKU",
-            ProductNameSnapshot = "Test SKU", Section = "ChangeOut", Quantity = 1, EntryMode = "Pieces",
-            PiecesPerPackSnapshot = 1, UnitPrice = 0m, LineTotal = 0m, LotNumber = "PIECE-LOT-SOURCE", ExpiryDate = expiry
+            Id = Guid.NewGuid(),
+            OperationId = changeId,
+            SkuId = seed.SkuId,
+            SkuCodeSnapshot = "TEST-SKU",
+            ProductNameSnapshot = "Test SKU",
+            Section = "ChangeOut",
+            Quantity = 1,
+            EntryMode = "Pieces",
+            PiecesPerPackSnapshot = 1,
+            UnitPrice = 0m,
+            LineTotal = 0m,
+            LotNumber = "PIECE-LOT-SOURCE",
+            ExpiryDate = expiry
         };
         var changeIn = new OperationLine
         {
-            Id = Guid.NewGuid(), OperationId = changeId, SkuId = seed.SkuId, SkuCodeSnapshot = "TEST-SKU",
-            ProductNameSnapshot = "Test SKU", Section = "ChangeIn", Quantity = 1, EntryMode = "Pieces",
-            PiecesPerPackSnapshot = 1, UnitPrice = 0m, LineTotal = 0m, LotNumber = "MAIN-A", ExpiryDate = new DateOnly(2028, 6, 1)
+            Id = Guid.NewGuid(),
+            OperationId = changeId,
+            SkuId = seed.SkuId,
+            SkuCodeSnapshot = "TEST-SKU",
+            ProductNameSnapshot = "Test SKU",
+            Section = "ChangeIn",
+            Quantity = 1,
+            EntryMode = "Pieces",
+            PiecesPerPackSnapshot = 1,
+            UnitPrice = 0m,
+            LineTotal = 0m,
+            LotNumber = "MAIN-A",
+            ExpiryDate = new DateOnly(2028, 6, 1)
         };
         using (var scope = _factory.Services.CreateScope())
         {
             var operations = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
             operations.OperationLogs.Add(new OperationLog
             {
-                Id = changeId, OperationNumber = $"TEST-PIECE-LOT-CHANGE-{changeId:N}", OperationType = "Change",
-                Status = "Draft", SourceLocationId = seed.MainLocationId, ClientId = merchantId, CreatedBy = Guid.NewGuid(),
-                CreatedAt = DateTime.UtcNow, OperationLines = [changeOut, changeIn]
+                Id = changeId,
+                OperationNumber = $"TEST-PIECE-LOT-CHANGE-{changeId:N}",
+                OperationType = "Change",
+                Status = "Draft",
+                SourceLocationId = seed.MainLocationId,
+                ClientId = merchantId,
+                CreatedBy = Guid.NewGuid(),
+                CreatedAt = DateTime.UtcNow,
+                OperationLines = [changeOut, changeIn]
             });
             operations.OperationLineSourceAllocations.Add(new OperationLineSourceAllocation
             {
-                Id = Guid.NewGuid(), TargetOperationLineId = changeOut.Id, SourceOperationId = sourceOperationId,
-                SourceOperationLineId = sourceLineId, SkuId = seed.SkuId, SourceBatchId = sourceBatchId,
-                SourceOpenedPieceLotId = unrelatedLotId, EntryMode = "Pieces", LotNumber = "PIECE-LOT-SOURCE",
-                ExpiryDate = expiry, Quantity = 1, CreatedAt = DateTime.UtcNow, TargetOperationLine = changeOut
+                Id = Guid.NewGuid(),
+                TargetOperationLineId = changeOut.Id,
+                SourceOperationId = sourceOperationId,
+                SourceOperationLineId = sourceLineId,
+                SkuId = seed.SkuId,
+                SourceBatchId = sourceBatchId,
+                SourceOpenedPieceLotId = unrelatedLotId,
+                EntryMode = "Pieces",
+                LotNumber = "PIECE-LOT-SOURCE",
+                ExpiryDate = expiry,
+                Quantity = 1,
+                CreatedAt = DateTime.UtcNow,
+                TargetOperationLine = changeOut
             });
             await operations.SaveChangesAsync();
         }
@@ -3985,7 +4114,9 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         await _factory.ReceiveMainStockAsync(receivingLocationId, seed.SkuId, "CHANGE-IN-PEER", replacementExpiry, 2);
         var crossWarehouseChange = await CreateOperationAsync(admin, new
         {
-            operationType = "Change", sourceLocationId = receivingLocationId, merchantId,
+            operationType = "Change",
+            sourceLocationId = receivingLocationId,
+            merchantId,
             lines = new object[]
             {
                 new
@@ -4045,11 +4176,19 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
             sourceBatchId = batch.Id;
             var unknownSibling = new OperationLine
             {
-                Id = Guid.NewGuid(), OperationId = sale.Id, SkuId = seed.SkuId,
-                SkuCodeSnapshot = sourceLine.SkuCodeSnapshot, ProductNameSnapshot = sourceLine.ProductNameSnapshot,
-                Section = "Standard", Quantity = 1, EntryMode = "Packs", PiecesPerPackSnapshot = null,
-                UnitPrice = sourceLine.UnitPrice, LineTotal = sourceLine.UnitPrice,
-                LotNumber = "UNKNOWN-PPP-SIBLING", ExpiryDate = expiry
+                Id = Guid.NewGuid(),
+                OperationId = sale.Id,
+                SkuId = seed.SkuId,
+                SkuCodeSnapshot = sourceLine.SkuCodeSnapshot,
+                ProductNameSnapshot = sourceLine.ProductNameSnapshot,
+                Section = "Standard",
+                Quantity = 1,
+                EntryMode = "Packs",
+                PiecesPerPackSnapshot = null,
+                UnitPrice = sourceLine.UnitPrice,
+                LineTotal = sourceLine.UnitPrice,
+                LotNumber = "UNKNOWN-PPP-SIBLING",
+                ExpiryDate = expiry
             };
             operations.OperationLines.Add(unknownSibling);
             await operations.SaveChangesAsync();
@@ -4059,7 +4198,9 @@ public sealed class OperationsEndpointContractTests : IClassFixture<OperationsEn
         admin.AuthorizeAs(LenseeRoles.Admin, LenseePermissions.OperationsRead, LenseePermissions.OperationsWrite);
         var draft = await CreateOperationAsync(admin, new
         {
-            operationType = "Change", sourceLocationId = seed.MainLocationId, merchantId,
+            operationType = "Change",
+            sourceLocationId = seed.MainLocationId,
+            merchantId,
             lines = new object[]
             {
                 new

@@ -2,6 +2,7 @@ using Lensee.Modules.Payments.Data;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 namespace Lensee.Modules.Payments.Migrations;
+
 [DbContext(typeof(PaymentsDbContext))]
 [Migration("20261224120000_AddClosureCancellationAudit")]
 public sealed class AddClosureCancellationAudit : Migration

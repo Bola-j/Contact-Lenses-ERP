@@ -498,9 +498,19 @@ public sealed class InventoryEndpointContractTests : IClassFixture<InventoryEndp
                 new InventoryBatch { Id = Guid.NewGuid(), LocationId = seed.LocationA, SkuId = secondSkuId, LotNumber = "B", ExpiryDate = expiry, Quantity = 2, CreatedAt = DateTime.UtcNow },
                 new InventoryBatch { Id = Guid.NewGuid(), LocationId = seed.LocationB, SkuId = seed.SkuId, LotNumber = "C", ExpiryDate = expiry, Quantity = 4, CreatedAt = DateTime.UtcNow },
                 new InventoryBatch { Id = Guid.NewGuid(), LocationId = seed.LocationA, SkuId = seed.SkuId, LotNumber = null, ExpiryDate = expiry.AddDays(1), Quantity = 0, CreatedAt = DateTime.UtcNow });
-            inventory.OpenedPieceLots.Add(new OpenedPieceLot { Id = Guid.NewGuid(), LocationId = seed.LocationA, SkuId = seed.SkuId,
-                SourceBatchId = sourceBatchId, LotNumber = null, PieceExpiryDate = expiry, OpenedDate = expiry.AddDays(-10),
-                LoosePieceQuantity = 5, CreatedBy = Guid.NewGuid(), CreatedAt = DateTime.UtcNow });
+            inventory.OpenedPieceLots.Add(new OpenedPieceLot
+            {
+                Id = Guid.NewGuid(),
+                LocationId = seed.LocationA,
+                SkuId = seed.SkuId,
+                SourceBatchId = sourceBatchId,
+                LotNumber = null,
+                PieceExpiryDate = expiry,
+                OpenedDate = expiry.AddDays(-10),
+                LoosePieceQuantity = 5,
+                CreatedBy = Guid.NewGuid(),
+                CreatedAt = DateTime.UtcNow
+            });
             await catalog.SaveChangesAsync();
             await inventory.SaveChangesAsync();
         }
