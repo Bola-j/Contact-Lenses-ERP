@@ -1,6 +1,6 @@
 import { formatDateTime as formatSharedDateTime } from "../date-format.js?v=20261014-date-format";
-import en from "./en.js?v=20270101-audit-i18n-v9";
-import ar from "./ar.js?v=20270101-audit-i18n-v9";
+import en from "./en.js?v=20270101-audit-i18n-v10";
+import ar from "./ar.js?v=20270101-audit-i18n-v10";
 
 const languageKey = "lensee.language";
 const dictionaries = Object.freeze({ en, ar });
